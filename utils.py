@@ -19,6 +19,7 @@ from telegram.ext import Updater, CommandHandler, MessageHandler, Filters
 from telegram.error import TelegramError
 
 import config
+from logging_system import advanced_logger
 
 logger = logging.getLogger(__name__)
 
@@ -598,11 +599,18 @@ def archive_previous_version(token: str, folder_path: str, folder_name: str,
 
 def process_folder(folder_name: str, folder_path: str) -> bool:
     """Обработка папки"""
+    start_time = time.time()
     logger.info(f"Обработка папки: {folder_name}")
     
     all_pdf_files = get_pdf_files_in_folder(config.YANDEX_TOKEN_1, folder_path)
     if not all_pdf_files:
         logger.info(f"В папке {folder_name} нет PDF файлов")
+        advanced_logger.log_folder_processed(
+            folder_name=folder_name,
+            files_count=0,
+            duration_sec=time.time() - start_time,
+            error="No PDF files found"
+        )
         return False
     
     # Исключаем сам объединённый PDF файл (результат работы программы)
@@ -612,6 +620,12 @@ def process_folder(folder_name: str, folder_path: str) -> bool:
     
     if not pdf_files:
         logger.info(f"В папке {folder_name} нет исходных PDF файлов (только объединённый)")
+        advanced_logger.log_folder_processed(
+            folder_name=folder_name,
+            files_count=0,
+            duration_sec=time.time() - start_time,
+            error="No source PDF files found"
+        )
         return False
     
     current_hash = calculate_folder_hash(pdf_files)
@@ -624,6 +638,11 @@ def process_folder(folder_name: str, folder_path: str) -> bool:
     
     if old_hash == current_hash:
         logger.info(f"Папка {folder_name} не изменилась")
+        advanced_logger.log_folder_processed(
+            folder_name=folder_name,
+            files_count=len(pdf_files),
+            duration_sec=time.time() - start_time
+        )
         return False
     
     is_new_folder = old_hash is None
@@ -646,6 +665,18 @@ def process_folder(folder_name: str, folder_path: str) -> bool:
     
     if not downloaded_files:
         logger.error(f"Не удалось скачать файлы из папки {folder_name}")
+        advanced_logger.log_error(
+            error_type="download_failed",
+            error_message=f"Could not download files from folder {folder_name}",
+            folder_name=folder_name,
+            severity="warning"
+        )
+        advanced_logger.log_folder_processed(
+            folder_name=folder_name,
+            files_count=0,
+            duration_sec=time.time() - start_time,
+            error="Download failed"
+        )
         update_stats(errors=1)
         return False
     
@@ -655,6 +686,18 @@ def process_folder(folder_name: str, folder_path: str) -> bool:
     merged_pdf_path = os.path.join(temp_dir, f"{folder_name}.pdf")
     if not merge_pdfs(sorted_pdf_paths, merged_pdf_path):
         logger.error(f"Не удалось объединить PDF для папки {folder_name}")
+        advanced_logger.log_error(
+            error_type="merge_failed",
+            error_message=f"Could not merge PDFs for folder {folder_name}",
+            folder_name=folder_name,
+            severity="warning"
+        )
+        advanced_logger.log_folder_processed(
+            folder_name=folder_name,
+            files_count=len(downloaded_files),
+            duration_sec=time.time() - start_time,
+            error="Merge failed"
+        )
         update_stats(errors=1)
         return False
     
@@ -669,6 +712,18 @@ def process_folder(folder_name: str, folder_path: str) -> bool:
     
     if not upload_file_to_yandex(config.YANDEX_TOKEN_2, merged_pdf_path, remote_pdf_path):
         logger.error(f"Не удалось загрузить PDF на Яндекс.Диск №2 для папки {folder_name}")
+        advanced_logger.log_error(
+            error_type="upload_failed",
+            error_message=f"Could not upload PDF to Yandex.Disk #2 for folder {folder_name}",
+            folder_name=folder_name,
+            severity="warning"
+        )
+        advanced_logger.log_folder_processed(
+            folder_name=folder_name,
+            files_count=len(downloaded_files),
+            duration_sec=time.time() - start_time,
+            error="Upload failed"
+        )
         update_stats(errors=1)
         return False
     
@@ -689,6 +744,17 @@ def process_folder(folder_name: str, folder_path: str) -> bool:
         message = f"🔄 Папка обновлена: {folder_name}\n\n" + '\n'.join(change_text)
     
     send_telegram_message(message, merged_pdf_path, file_link)
+    
+    # Логируем успешную обработку
+    advanced_logger.log_folder_processed(
+        folder_name=folder_name,
+        files_count=len(downloaded_files),
+        duration_sec=time.time() - start_time,
+        files_added=len(changes['added']) if changes else 0,
+        files_deleted=len(changes['deleted']) if changes else 0,
+        files_modified=len(changes['modified']) if changes else 0,
+        archived=archived_version is not None
+    )
     
     folder_hashes[folder_path] = current_hash
     file_snapshots[folder_path] = pdf_files
@@ -719,26 +785,34 @@ def process_folder(folder_name: str, folder_path: str) -> bool:
 
 
 def check_and_process_folders():
+    scan_start = time.time()
     logger.info("Начало проверки папок")
     
     logger.info("🔐 Режим работы: OAUTH ТОКЕН")
     if not config.YANDEX_TOKEN_1:
         logger.error("YANDEX_TOKEN_1 не задан")
+        advanced_logger.log_error("config_error", "YANDEX_TOKEN_1 not set", severity="critical")
         return
     
     if not config.YANDEX_TOKEN_2:
         logger.error("YANDEX_TOKEN_2 не задан")
+        advanced_logger.log_error("config_error", "YANDEX_TOKEN_2 not set", severity="critical")
         return
     
     folders = list_all_project_folders(config.YANDEX_TOKEN_1, config.SOURCE_FOLDER_PATH)
     
     if not folders:
         logger.info("Папки не найдены или ошибка доступа к Яндекс.Диску")
+        advanced_logger.log_error("access_error", "Folders not found or access error", severity="warning")
         return
     
     logger.info(f"Найдено папок: {len(folders)}")
+    advanced_logger.log_scan_started(len(folders), mode="OAUTH")
     
     # Параллельная обработка папок (15 потоков для максимальной параллелизации)
+    processed_count = 0
+    error_count = 0
+    
     with ThreadPoolExecutor(max_workers=15) as executor:
         futures = []
         
@@ -748,38 +822,56 @@ def check_and_process_folders():
                 futures.append(future)
             except Exception as e:
                 logger.error(f"Ошибка при добавлении задачи для папки {folder['name']}: {e}", exc_info=True)
+                advanced_logger.log_error("task_error", str(e), folder['name'], severity="warning")
+                error_count += 1
         
         # Ждем завершения всех задач
         for future in as_completed(futures):
             try:
-                future.result()
+                result = future.result()
+                if result:
+                    processed_count += 1
             except Exception as e:
                 logger.error(f"Ошибка при обработке папки: {e}", exc_info=True)
+                advanced_logger.log_error("processing_error", str(e), severity="warning")
+                error_count += 1
     
     logger.info("Проверка папок завершена")
+    advanced_logger.log_scan_completed(
+        processed_count=len(folders),
+        error_count=error_count,
+        duration_sec=time.time() - scan_start,
+        folders_with_changes=processed_count
+    )
 
 
 def check_and_process_folders_with_report() -> str:
     """Проверка папок и возврат отчета об изменениях"""
+    scan_start = time.time()
     logger.info("Начало проверки папок (по запросу Telegram)")
     
     logger.info("🔐 Режим работы: OAUTH ТОКЕН")
     if not config.YANDEX_TOKEN_1:
         logger.error("YANDEX_TOKEN_1 не задан")
+        advanced_logger.log_error("config_error", "YANDEX_TOKEN_1 not set", severity="critical")
         return "❌ Ошибка: YANDEX_TOKEN_1 не задан"
     
     if not config.YANDEX_TOKEN_2:
         logger.error("YANDEX_TOKEN_2 не задан")
+        advanced_logger.log_error("config_error", "YANDEX_TOKEN_2 not set", severity="critical")
         return "❌ Ошибка: YANDEX_TOKEN_2 не задан"
     
     folders = list_all_project_folders(config.YANDEX_TOKEN_1, config.SOURCE_FOLDER_PATH)
     
     if not folders:
         logger.info("Папки не найдены или ошибка доступа к Яндекс.Диску")
+        advanced_logger.log_error("access_error", "Folders not found or access error", severity="warning")
         return "⚠️ Папки не найдены или ошибка доступа к Яндекс.Диску"
     
     logger.info(f"Найдено папок: {len(folders)}")
+    advanced_logger.log_scan_started(len(folders), mode="OAUTH")
     processed_count = 0
+    error_count = 0
     
     # Параллельная обработка папок (15 потоков для максимальной параллелизации)
     with ThreadPoolExecutor(max_workers=15) as executor:
@@ -791,6 +883,8 @@ def check_and_process_folders_with_report() -> str:
                 futures[future] = folder['name']
             except Exception as e:
                 logger.error(f"Ошибка при добавлении задачи для папки {folder['name']}: {e}", exc_info=True)
+                advanced_logger.log_error("task_error", str(e), folder['name'], severity="warning")
+                error_count += 1
         
         # Ждем завершения всех задач и подсчитываем обработанные
         for future in as_completed(futures):
@@ -800,8 +894,16 @@ def check_and_process_folders_with_report() -> str:
                     processed_count += 1
             except Exception as e:
                 logger.error(f"Ошибка при обработке папки {futures[future]}: {e}", exc_info=True)
+                advanced_logger.log_error("processing_error", str(e), futures[future], severity="warning")
+                error_count += 1
     
     logger.info(f"Проверка папок завершена. Обработано: {processed_count}")
+    advanced_logger.log_scan_completed(
+        processed_count=len(folders),
+        error_count=error_count,
+        duration_sec=time.time() - scan_start,
+        folders_with_changes=processed_count
+    )
     
     if processed_count == 0:
         return "ℹ️ Ничего нового"
