@@ -309,9 +309,18 @@ def send_telegram_message(message: str, document_path: Optional[str] = None) -> 
 def process_folder(folder_name: str, folder_path: str) -> bool:
     logger.info(f"Обработка папки: {folder_name}")
     
-    pdf_files = get_pdf_files_in_folder(config.YANDEX_TOKEN_1, folder_path)
-    if not pdf_files:
+    all_pdf_files = get_pdf_files_in_folder(config.YANDEX_TOKEN_1, folder_path)
+    if not all_pdf_files:
         logger.info(f"В папке {folder_name} нет PDF файлов")
+        return False
+    
+    # Исключаем сам объединённый PDF файл (результат работы программы)
+    # из расчёта изменений, чтобы избежать бесконечного цикла обработки
+    merged_pdf_name = f"{folder_name}.pdf"
+    pdf_files = [f for f in all_pdf_files if f['name'].lower() != merged_pdf_name.lower()]
+    
+    if not pdf_files:
+        logger.info(f"В папке {folder_name} нет исходных PDF файлов (только объединённый)")
         return False
     
     current_hash = calculate_folder_hash(pdf_files)
