@@ -107,6 +107,118 @@ def list_all_project_folders(token: str, root_path: str) -> List[dict]:
     return folders
 
 
+def get_public_folder_id_from_url(url: str) -> Optional[str]:
+    """Извлечение ID публичной папки из ссылки Яндекс.Диска"""
+    match = re.search(r'd/([^/?]+)', url)
+    if match:
+        return match.group(1)
+    return None
+
+
+def get_public_folder_contents(public_url: str, folder_path: str = '') -> Optional[List[dict]]:
+    """Получение содержимого публичной папки (без OAuth)"""
+    try:
+        folder_id = get_public_folder_id_from_url(public_url)
+        if not folder_id:
+            logger.error(f"Не удалось извлечь ID из ссылки: {public_url}")
+            return None
+        
+        url = f"https://disk.yandex.ru/public/api/disk/resources"
+        params = {
+            'public_key': folder_id,
+            'path': folder_path,
+            'limit': 1000
+        }
+        
+        response = make_api_request(url, {}, params=params)
+        if response is None or response.status_code != 200:
+            logger.warning(f"Ошибка доступа к публичной папке: {response.status_code if response else 'no response'}")
+            return None
+        
+        data = response.json()
+        return data.get('_embedded', {}).get('items', [])
+    except Exception as e:
+        logger.error(f"Ошибка при получении содержимого публичной папки: {e}")
+        return None
+
+
+def list_public_project_folders(public_url: str) -> List[dict]:
+    """Получение списка папок из публичной папки"""
+    folders = []
+    items = get_public_folder_contents(public_url, '/')
+    
+    if items is None:
+        return []
+    
+    for item in items:
+        if item.get('type') == 'dir':
+            folders.append({
+                'name': item.get('name'),
+                'path': item.get('path')
+            })
+    
+    return folders
+
+
+def get_public_pdf_files_in_folder(public_url: str, folder_path: str) -> List[dict]:
+    """Получение списка PDF файлов из публичной папки"""
+    items = get_public_folder_contents(public_url, folder_path)
+    
+    if items is None:
+        return []
+    
+    pdf_files = []
+    for item in items:
+        if item.get('type') == 'file' and item.get('name', '').lower().endswith('.pdf'):
+            pdf_files.append({
+                'name': item.get('name'),
+                'path': item.get('path'),
+                'size': item.get('size', 0),
+                'modified': item.get('modified', ''),
+                'md5': item.get('md5', '')
+            })
+    
+    return pdf_files
+
+
+def download_public_file(public_url: str, file_path: str, local_path: str) -> bool:
+    """Скачивание файла из публичной папки (без OAuth)"""
+    try:
+        folder_id = get_public_folder_id_from_url(public_url)
+        if not folder_id:
+            logger.error(f"Не удалось извлечь ID из ссылки: {public_url}")
+            return False
+        
+        url = "https://disk.yandex.ru/public/api/disk/resources/download"
+        params = {
+            'public_key': folder_id,
+            'path': file_path
+        }
+        
+        response = make_api_request(url, {}, params=params)
+        if response is None or response.status_code != 200:
+            logger.error(f"Не удалось получить ссылку скачивания для {file_path}")
+            return False
+        
+        download_url = response.json().get('href')
+        if not download_url:
+            logger.error(f"Не получена ссылка скачивания для {file_path}")
+            return False
+        
+        file_response = requests.get(download_url, timeout=60)
+        file_response.raise_for_status()
+        
+        os.makedirs(os.path.dirname(local_path), exist_ok=True)
+        with open(local_path, 'wb') as f:
+            f.write(file_response.content)
+        
+        logger.info(f"Файл скачан из публичной папки: {file_path}")
+        return True
+    except Exception as e:
+        logger.error(f"Ошибка при скачивании файла {file_path} из публичной папки: {e}")
+        return False
+
+
 def get_pdf_files_in_folder(token: str, folder_path: str) -> List[dict]:
     items = get_folder_contents(token, folder_path)
     
@@ -526,6 +638,100 @@ def archive_previous_version(token: str, folder_path: str, folder_name: str,
         return None
 
 
+def process_public_folder(folder_name: str, folder_path: str, public_url: str) -> bool:
+    """Обработка папки в режиме публичного доступа (без OAuth)"""
+    logger.info(f"Обработка публичной папки: {folder_name}")
+    
+    all_pdf_files = get_public_pdf_files_in_folder(public_url, folder_path)
+    if not all_pdf_files:
+        logger.info(f"В папке {folder_name} нет PDF файлов")
+        return False
+    
+    # Исключаем сам объединённый PDF файл
+    merged_pdf_name = f"{folder_name}.pdf"
+    pdf_files = [f for f in all_pdf_files if f['name'].lower() != merged_pdf_name.lower()]
+    
+    if not pdf_files:
+        logger.info(f"В папке {folder_name} нет исходных PDF файлов (только объединённый)")
+        return False
+    
+    current_hash = calculate_folder_hash(pdf_files)
+    
+    folder_hashes = load_json_file(config.FOLDER_HASHES_FILE)
+    file_snapshots = load_json_file(config.FILE_SNAPSHOTS_FILE)
+    
+    old_hash = folder_hashes.get(folder_path)
+    old_files = file_snapshots.get(folder_path, [])
+    
+    if old_hash == current_hash:
+        logger.info(f"Папка {folder_name} не изменилась")
+        return False
+    
+    is_new_folder = old_hash is None
+    changes = detect_changes(old_files, pdf_files) if not is_new_folder else None
+    
+    temp_dir = os.path.join(config.TEMP_PDF_DIR, folder_name)
+    os.makedirs(temp_dir, exist_ok=True)
+    
+    downloaded_files = []
+    for pdf_file in pdf_files:
+        local_path = os.path.join(temp_dir, pdf_file['name'])
+        if download_public_file(public_url, pdf_file['path'], local_path):
+            downloaded_files.append((local_path, pdf_file['name']))
+    
+    if not downloaded_files:
+        logger.error(f"Не удалось скачать файлы из папки {folder_name}")
+        update_stats(errors=1)
+        return False
+    
+    downloaded_files.sort(key=lambda x: extract_sheet_number(x[1]))
+    sorted_pdf_paths = [path for path, _ in downloaded_files]
+    
+    merged_pdf_path = os.path.join(temp_dir, f"{folder_name}.pdf")
+    if not merge_pdfs(sorted_pdf_paths, merged_pdf_path):
+        logger.error(f"Не удалось объединить PDF для папки {folder_name}")
+        update_stats(errors=1)
+        return False
+    
+    if is_new_folder:
+        message = f"🆕 Новая папка собрана: {folder_name}\n\nКоличество файлов: {len(downloaded_files)}"
+    else:
+        change_text = []
+        if changes['added']:
+            change_text.append(f"➕ Добавлено: {', '.join(changes['added'])}")
+        if changes['deleted']:
+            change_text.append(f"➖ Удалено: {', '.join(changes['deleted'])}")
+        if changes['modified']:
+            change_text.append(f"✏️ Изменено: {', '.join(changes['modified'])}")
+        
+        message = f"🔄 Папка обновлена: {folder_name}\n\n" + '\n'.join(change_text)
+    
+    # В режиме публичного доступа отправляем только сообщение (без загрузки на второй диск)
+    send_telegram_message(message, merged_pdf_path, None)
+    
+    folder_hashes[folder_path] = current_hash
+    file_snapshots[folder_path] = pdf_files
+    
+    save_json_file(config.FOLDER_HASHES_FILE, folder_hashes)
+    save_json_file(config.FILE_SNAPSHOTS_FILE, file_snapshots)
+    
+    update_stats(processed=1)
+    
+    try:
+        for file_path, _ in downloaded_files:
+            if os.path.exists(file_path):
+                os.remove(file_path)
+        if os.path.exists(merged_pdf_path):
+            os.remove(merged_pdf_path)
+        if os.path.exists(temp_dir):
+            os.rmdir(temp_dir)
+    except Exception as e:
+        logger.warning(f"Не удалось удалить временные файлы: {e}")
+    
+    logger.info(f"Публичная папка {folder_name} успешно обработана")
+    return True
+
+
 def process_folder(folder_name: str, folder_path: str) -> bool:
     logger.info(f"Обработка папки: {folder_name}")
     
@@ -650,15 +856,25 @@ def process_folder(folder_name: str, folder_path: str) -> bool:
 def check_and_process_folders():
     logger.info("Начало проверки папок")
     
-    if not config.YANDEX_TOKEN_1:
-        logger.error("YANDEX_TOKEN_1 не задан")
-        return
-    
-    if not config.YANDEX_TOKEN_2:
-        logger.error("YANDEX_TOKEN_2 не задан")
-        return
-    
-    folders = list_all_project_folders(config.YANDEX_TOKEN_1, config.SOURCE_FOLDER_PATH)
+    # Выбор режима работы
+    if config.USE_PUBLIC_FOLDER:
+        logger.info("🔓 Режим работы: ПУБЛИЧНАЯ ПАПКА")
+        if not config.PUBLIC_FOLDER_URL:
+            logger.error("USE_PUBLIC_FOLDER включен, но PUBLIC_FOLDER_URL не задан")
+            return
+        
+        folders = list_public_project_folders(config.PUBLIC_FOLDER_URL)
+    else:
+        logger.info("🔐 Режим работы: OAUTH ТОКЕН")
+        if not config.YANDEX_TOKEN_1:
+            logger.error("YANDEX_TOKEN_1 не задан")
+            return
+        
+        if not config.YANDEX_TOKEN_2:
+            logger.error("YANDEX_TOKEN_2 не задан")
+            return
+        
+        folders = list_all_project_folders(config.YANDEX_TOKEN_1, config.SOURCE_FOLDER_PATH)
     
     if not folders:
         logger.info("Папки не найдены или ошибка доступа к Яндекс.Диску")
@@ -668,7 +884,10 @@ def check_and_process_folders():
     
     for folder in folders:
         try:
-            process_folder(folder['name'], folder['path'])
+            if config.USE_PUBLIC_FOLDER:
+                process_public_folder(folder['name'], folder['path'], config.PUBLIC_FOLDER_URL)
+            else:
+                process_folder(folder['name'], folder['path'])
         except Exception as e:
             logger.error(f"Ошибка при обработке папки {folder['name']}: {e}", exc_info=True)
     
@@ -679,15 +898,25 @@ def check_and_process_folders_with_report() -> str:
     """Проверка папок и возврат отчета об изменениях"""
     logger.info("Начало проверки папок (по запросу Telegram)")
     
-    if not config.YANDEX_TOKEN_1:
-        logger.error("YANDEX_TOKEN_1 не задан")
-        return "❌ Ошибка: YANDEX_TOKEN_1 не задан"
-    
-    if not config.YANDEX_TOKEN_2:
-        logger.error("YANDEX_TOKEN_2 не задан")
-        return "❌ Ошибка: YANDEX_TOKEN_2 не задан"
-    
-    folders = list_all_project_folders(config.YANDEX_TOKEN_1, config.SOURCE_FOLDER_PATH)
+    # Выбор режима работы
+    if config.USE_PUBLIC_FOLDER:
+        logger.info("🔓 Режим работы: ПУБЛИЧНАЯ ПАПКА")
+        if not config.PUBLIC_FOLDER_URL:
+            logger.error("USE_PUBLIC_FOLDER включен, но PUBLIC_FOLDER_URL не задан")
+            return "❌ Ошибка: PUBLIC_FOLDER_URL не задан"
+        
+        folders = list_public_project_folders(config.PUBLIC_FOLDER_URL)
+    else:
+        logger.info("🔐 Режим работы: OAUTH ТОКЕН")
+        if not config.YANDEX_TOKEN_1:
+            logger.error("YANDEX_TOKEN_1 не задан")
+            return "❌ Ошибка: YANDEX_TOKEN_1 не задан"
+        
+        if not config.YANDEX_TOKEN_2:
+            logger.error("YANDEX_TOKEN_2 не задан")
+            return "❌ Ошибка: YANDEX_TOKEN_2 не задан"
+        
+        folders = list_all_project_folders(config.YANDEX_TOKEN_1, config.SOURCE_FOLDER_PATH)
     
     if not folders:
         logger.info("Папки не найдены или ошибка доступа к Яндекс.Диску")
@@ -698,8 +927,12 @@ def check_and_process_folders_with_report() -> str:
     
     for folder in folders:
         try:
-            if process_folder(folder['name'], folder['path']):
-                processed_count += 1
+            if config.USE_PUBLIC_FOLDER:
+                if process_public_folder(folder['name'], folder['path'], config.PUBLIC_FOLDER_URL):
+                    processed_count += 1
+            else:
+                if process_folder(folder['name'], folder['path']):
+                    processed_count += 1
         except Exception as e:
             logger.error(f"Ошибка при обработке папки {folder['name']}: {e}", exc_info=True)
     
