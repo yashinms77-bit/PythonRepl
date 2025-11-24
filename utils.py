@@ -1,0 +1,376 @@
+import os
+import json
+import hashlib
+import logging
+import time
+import re
+from datetime import datetime
+from typing import Dict, List, Tuple, Optional
+import requests
+from PyPDF2 import PdfMerger
+from telegram import Bot
+from telegram.error import TelegramError
+
+import config
+
+logger = logging.getLogger(__name__)
+
+
+def setup_logging():
+    os.makedirs(config.LOGS_DIR, exist_ok=True)
+    logging.basicConfig(
+        level=logging.INFO,
+        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+        handlers=[
+            logging.FileHandler(os.path.join(config.LOGS_DIR, 'app.log')),
+            logging.StreamHandler()
+        ]
+    )
+
+
+def load_json_file(filename: str) -> dict:
+    if os.path.exists(filename):
+        try:
+            with open(filename, 'r', encoding='utf-8') as f:
+                return json.load(f)
+        except json.JSONDecodeError:
+            logger.warning(f"Не удалось прочитать {filename}, создаём новый файл")
+            return {}
+    return {}
+
+
+def save_json_file(filename: str, data: dict):
+    with open(filename, 'w', encoding='utf-8') as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+def make_api_request(url: str, headers: dict, method: str = 'GET', 
+                     params: dict = None, data: dict = None, 
+                     max_retries: int = config.MAX_RETRIES) -> Optional[requests.Response]:
+    for attempt in range(max_retries):
+        try:
+            if method == 'GET':
+                response = requests.get(url, headers=headers, params=params, timeout=30)
+            elif method == 'POST':
+                response = requests.post(url, headers=headers, params=params, json=data, timeout=30)
+            elif method == 'PUT':
+                response = requests.put(url, headers=headers, params=params, data=data, timeout=30)
+            else:
+                raise ValueError(f"Неподдерживаемый метод: {method}")
+            
+            response.raise_for_status()
+            return response
+        except requests.exceptions.RequestException as e:
+            logger.warning(f"Попытка {attempt + 1}/{max_retries} не удалась: {e}")
+            if attempt < max_retries - 1:
+                time.sleep(config.RETRY_DELAY)
+            else:
+                logger.error(f"Все попытки запроса исчерпаны: {e}")
+                return None
+
+
+def get_folder_contents(token: str, folder_path: str) -> Optional[List[dict]]:
+    headers = {'Authorization': f'OAuth {token}'}
+    url = f"{config.YANDEX_API_BASE}/resources"
+    params = {'path': folder_path, 'limit': 1000}
+    
+    response = make_api_request(url, headers, params=params)
+    if response is None:
+        return None
+    
+    try:
+        data = response.json()
+        return data.get('_embedded', {}).get('items', [])
+    except (json.JSONDecodeError, KeyError) as e:
+        logger.error(f"Ошибка разбора ответа API: {e}")
+        return None
+
+
+def list_all_project_folders(token: str, root_path: str) -> List[dict]:
+    folders = []
+    items = get_folder_contents(token, root_path)
+    
+    if items is None:
+        return []
+    
+    for item in items:
+        if item.get('type') == 'dir':
+            folders.append({
+                'name': item.get('name'),
+                'path': item.get('path')
+            })
+    
+    return folders
+
+
+def get_pdf_files_in_folder(token: str, folder_path: str) -> List[dict]:
+    items = get_folder_contents(token, folder_path)
+    
+    if items is None:
+        return []
+    
+    pdf_files = []
+    for item in items:
+        if item.get('type') == 'file' and item.get('name', '').lower().endswith('.pdf'):
+            pdf_files.append({
+                'name': item.get('name'),
+                'path': item.get('path'),
+                'size': item.get('size', 0),
+                'modified': item.get('modified', ''),
+                'md5': item.get('md5', '')
+            })
+    
+    return pdf_files
+
+
+def calculate_folder_hash(pdf_files: List[dict]) -> str:
+    hash_data = []
+    for file in sorted(pdf_files, key=lambda x: x['name']):
+        hash_data.append(f"{file['name']}|{file['size']}|{file['modified']}")
+    
+    hash_string = '||'.join(hash_data)
+    return hashlib.md5(hash_string.encode('utf-8')).hexdigest()
+
+
+def detect_changes(old_files: List[dict], new_files: List[dict]) -> Dict[str, List[str]]:
+    old_names = {f['name']: f for f in old_files}
+    new_names = {f['name']: f for f in new_files}
+    
+    added = [name for name in new_names if name not in old_names]
+    deleted = [name for name in old_names if name not in new_names]
+    
+    modified = []
+    for name in new_names:
+        if name in old_names:
+            if (new_names[name]['size'] != old_names[name]['size'] or 
+                new_names[name]['modified'] != old_names[name]['modified']):
+                modified.append(name)
+    
+    return {
+        'added': added,
+        'deleted': deleted,
+        'modified': modified
+    }
+
+
+def extract_sheet_number(filename: str) -> int:
+    match = re.search(r'(\d+)', filename)
+    if match:
+        return int(match.group(1))
+    return 999999
+
+
+def download_file(token: str, file_path: str, local_path: str) -> bool:
+    headers = {'Authorization': f'OAuth {token}'}
+    url = f"{config.YANDEX_API_BASE}/resources/download"
+    params = {'path': file_path}
+    
+    response = make_api_request(url, headers, params=params)
+    if response is None:
+        return False
+    
+    try:
+        download_url = response.json().get('href')
+        if not download_url:
+            logger.error(f"Не получен URL для скачивания файла: {file_path}")
+            return False
+        
+        file_response = requests.get(download_url, timeout=60)
+        file_response.raise_for_status()
+        
+        os.makedirs(os.path.dirname(local_path), exist_ok=True)
+        with open(local_path, 'wb') as f:
+            f.write(file_response.content)
+        
+        logger.info(f"Файл скачан: {file_path}")
+        return True
+    except Exception as e:
+        logger.error(f"Ошибка при скачивании файла {file_path}: {e}")
+        return False
+
+
+def merge_pdfs(pdf_paths: List[str], output_path: str) -> bool:
+    try:
+        merger = PdfMerger()
+        
+        for pdf_path in pdf_paths:
+            try:
+                merger.append(pdf_path)
+            except Exception as e:
+                logger.warning(f"Не удалось добавить PDF {pdf_path}: {e}")
+        
+        merger.write(output_path)
+        merger.close()
+        
+        logger.info(f"PDF файлы объединены в: {output_path}")
+        return True
+    except Exception as e:
+        logger.error(f"Ошибка при объединении PDF: {e}")
+        return False
+
+
+def upload_file_to_yandex(token: str, local_path: str, remote_path: str) -> bool:
+    headers = {'Authorization': f'OAuth {token}'}
+    url = f"{config.YANDEX_API_BASE}/resources/upload"
+    params = {'path': remote_path, 'overwrite': 'true'}
+    
+    response = make_api_request(url, headers, params=params)
+    if response is None:
+        return False
+    
+    try:
+        upload_url = response.json().get('href')
+        if not upload_url:
+            logger.error(f"Не получен URL для загрузки файла: {remote_path}")
+            return False
+        
+        with open(local_path, 'rb') as f:
+            upload_response = requests.put(upload_url, data=f, timeout=120)
+            upload_response.raise_for_status()
+        
+        logger.info(f"Файл загружен на Яндекс.Диск: {remote_path}")
+        return True
+    except Exception as e:
+        logger.error(f"Ошибка при загрузке файла {remote_path}: {e}")
+        return False
+
+
+def send_telegram_message(message: str, document_path: Optional[str] = None) -> bool:
+    if not config.TELEGRAM_BOT_TOKEN or not config.TELEGRAM_CHAT_ID:
+        logger.warning("Telegram настройки не заданы, пропускаем отправку сообщения")
+        return False
+    
+    try:
+        bot = Bot(token=config.TELEGRAM_BOT_TOKEN)
+        
+        if document_path and os.path.exists(document_path):
+            with open(document_path, 'rb') as doc:
+                bot.send_document(
+                    chat_id=config.TELEGRAM_CHAT_ID,
+                    document=doc,
+                    caption=message
+                )
+        else:
+            bot.send_message(
+                chat_id=config.TELEGRAM_CHAT_ID,
+                text=message
+            )
+        
+        logger.info("Сообщение отправлено в Telegram")
+        return True
+    except TelegramError as e:
+        logger.error(f"Ошибка отправки в Telegram: {e}")
+        return False
+
+
+def process_folder(folder_name: str, folder_path: str) -> bool:
+    logger.info(f"Обработка папки: {folder_name}")
+    
+    pdf_files = get_pdf_files_in_folder(config.YANDEX_TOKEN_1, folder_path)
+    if not pdf_files:
+        logger.info(f"В папке {folder_name} нет PDF файлов")
+        return False
+    
+    current_hash = calculate_folder_hash(pdf_files)
+    
+    folder_hashes = load_json_file(config.FOLDER_HASHES_FILE)
+    file_snapshots = load_json_file(config.FILE_SNAPSHOTS_FILE)
+    
+    old_hash = folder_hashes.get(folder_path)
+    old_files = file_snapshots.get(folder_path, [])
+    
+    if old_hash == current_hash:
+        logger.info(f"Папка {folder_name} не изменилась")
+        return False
+    
+    is_new_folder = old_hash is None
+    changes = detect_changes(old_files, pdf_files) if not is_new_folder else None
+    
+    temp_dir = os.path.join(config.TEMP_PDF_DIR, folder_name)
+    os.makedirs(temp_dir, exist_ok=True)
+    
+    downloaded_files = []
+    for pdf_file in pdf_files:
+        local_path = os.path.join(temp_dir, pdf_file['name'])
+        if download_file(config.YANDEX_TOKEN_1, pdf_file['path'], local_path):
+            downloaded_files.append((local_path, pdf_file['name']))
+    
+    if not downloaded_files:
+        logger.error(f"Не удалось скачать файлы из папки {folder_name}")
+        return False
+    
+    downloaded_files.sort(key=lambda x: extract_sheet_number(x[1]))
+    sorted_pdf_paths = [path for path, _ in downloaded_files]
+    
+    merged_pdf_path = os.path.join(temp_dir, f"{folder_name}.pdf")
+    if not merge_pdfs(sorted_pdf_paths, merged_pdf_path):
+        logger.error(f"Не удалось объединить PDF для папки {folder_name}")
+        return False
+    
+    remote_pdf_path = f"/{folder_name}.pdf"
+    if not upload_file_to_yandex(config.YANDEX_TOKEN_2, merged_pdf_path, remote_pdf_path):
+        logger.error(f"Не удалось загрузить PDF на Яндекс.Диск №2 для папки {folder_name}")
+        return False
+    
+    if is_new_folder:
+        message = f"🆕 Новая папка собрана: {folder_name}\n\nКоличество файлов: {len(pdf_files)}"
+    else:
+        change_text = []
+        if changes['added']:
+            change_text.append(f"➕ Добавлено: {', '.join(changes['added'])}")
+        if changes['deleted']:
+            change_text.append(f"➖ Удалено: {', '.join(changes['deleted'])}")
+        if changes['modified']:
+            change_text.append(f"✏️ Изменено: {', '.join(changes['modified'])}")
+        
+        message = f"🔄 Папка обновлена: {folder_name}\n\n" + '\n'.join(change_text)
+    
+    send_telegram_message(message, merged_pdf_path)
+    
+    folder_hashes[folder_path] = current_hash
+    file_snapshots[folder_path] = pdf_files
+    
+    save_json_file(config.FOLDER_HASHES_FILE, folder_hashes)
+    save_json_file(config.FILE_SNAPSHOTS_FILE, file_snapshots)
+    
+    try:
+        for file_path, _ in downloaded_files:
+            if os.path.exists(file_path):
+                os.remove(file_path)
+        if os.path.exists(merged_pdf_path):
+            os.remove(merged_pdf_path)
+        if os.path.exists(temp_dir):
+            os.rmdir(temp_dir)
+    except Exception as e:
+        logger.warning(f"Не удалось удалить временные файлы: {e}")
+    
+    logger.info(f"Папка {folder_name} успешно обработана")
+    return True
+
+
+def check_and_process_folders():
+    logger.info("Начало проверки папок")
+    
+    if not config.YANDEX_TOKEN_1:
+        logger.error("YANDEX_TOKEN_1 не задан")
+        return
+    
+    if not config.YANDEX_TOKEN_2:
+        logger.error("YANDEX_TOKEN_2 не задан")
+        return
+    
+    folders = list_all_project_folders(config.YANDEX_TOKEN_1, config.SOURCE_FOLDER_PATH)
+    
+    if not folders:
+        logger.info("Папки не найдены или ошибка доступа к Яндекс.Диску")
+        return
+    
+    logger.info(f"Найдено папок: {len(folders)}")
+    
+    for folder in folders:
+        try:
+            process_folder(folder['name'], folder['path'])
+        except Exception as e:
+            logger.error(f"Ошибка при обработке папки {folder['name']}: {e}", exc_info=True)
+    
+    logger.info("Проверка папок завершена")

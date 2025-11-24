@@ -1,0 +1,56 @@
+import time
+import schedule
+import logging
+
+import config
+from utils import setup_logging, check_and_process_folders
+
+logger = logging.getLogger(__name__)
+
+
+def main():
+    setup_logging()
+    
+    logger.info("=" * 60)
+    logger.info("Запуск приложения обработки PDF с Яндекс.Диска")
+    logger.info("=" * 60)
+    
+    if not config.YANDEX_TOKEN_1:
+        logger.error("КРИТИЧЕСКАЯ ОШИБКА: YANDEX_TOKEN_1 не задан!")
+        logger.error("Установите переменную окружения YANDEX_TOKEN_1")
+        return
+    
+    if not config.YANDEX_TOKEN_2:
+        logger.error("КРИТИЧЕСКАЯ ОШИБКА: YANDEX_TOKEN_2 не задан!")
+        logger.error("Установите переменную окружения YANDEX_TOKEN_2")
+        return
+    
+    logger.info(f"Интервал проверки: {config.CHECK_INTERVAL_MINUTES} минут")
+    logger.info(f"Исходная папка: {config.SOURCE_FOLDER_PATH}")
+    
+    if config.TELEGRAM_BOT_TOKEN and config.TELEGRAM_CHAT_ID:
+        logger.info("Telegram уведомления: включены")
+    else:
+        logger.warning("Telegram уведомления: отключены (токены не заданы)")
+    
+    logger.info("Выполняем первую проверку...")
+    check_and_process_folders()
+    
+    schedule.every(config.CHECK_INTERVAL_MINUTES).minutes.do(check_and_process_folders)
+    
+    logger.info("Планировщик запущен. Ожидание следующей проверки...")
+    
+    try:
+        while True:
+            schedule.run_pending()
+            time.sleep(30)
+    except KeyboardInterrupt:
+        logger.info("\nПолучен сигнал остановки. Завершение работы...")
+    except Exception as e:
+        logger.error(f"Критическая ошибка в главном цикле: {e}", exc_info=True)
+    finally:
+        logger.info("Приложение остановлено")
+
+
+if __name__ == "__main__":
+    main()
