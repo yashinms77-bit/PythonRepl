@@ -944,17 +944,34 @@ def check_and_process_folders_with_report() -> str:
         return f"✅ Вижу что то новенькое, запускаю сборку!\n\n🎯 Обработано папок: {processed_count}"
 
 
+def get_current_mode() -> str:
+    """Получить текущий режим работы"""
+    mode_config = load_json_file(config.MODE_CONFIG_FILE)
+    return mode_config.get('use_public_folder', config.USE_PUBLIC_FOLDER)
+
+
+def set_mode(use_public: bool):
+    """Установить режим работы"""
+    mode_config = load_json_file(config.MODE_CONFIG_FILE)
+    mode_config['use_public_folder'] = use_public
+    save_json_file(config.MODE_CONFIG_FILE, mode_config)
+    # Обновляем глобальный конфиг
+    config.USE_PUBLIC_FOLDER = use_public
+
+
 def handle_start(update: Update, context):
     """Обработчик команды /start"""
     try:
         keyboard = ReplyKeyboardMarkup(
-            [[KeyboardButton("🔍 Отследить изменения"), KeyboardButton("📊 Отчёт")]],
+            [[KeyboardButton("🔍 Отследить изменения"), KeyboardButton("📊 Отчёт")],
+             [KeyboardButton("⚙️ Режим")]],
             resize_keyboard=True
         )
         update.message.reply_text(
             "👋 Привет! Я монитор PDF файлов с Яндекс.Диска.\n\n"
             "🔍 Отследить изменения - запустить проверку обновлений\n"
-            "📊 Отчёт - получить статистику обработки",
+            "📊 Отчёт - получить статистику обработки\n"
+            "⚙️ Режим - переключить между OAuth и публичной папкой",
             reply_markup=keyboard
         )
         logger.info("Отправлена приветственная кнопка")
@@ -996,6 +1013,38 @@ def handle_report(update: Update, context):
         update.message.reply_text(f"❌ Ошибка при генерировании отчёта: {str(e)}")
 
 
+def handle_mode(update: Update, context):
+    """Обработчик кнопки 'Режим' для переключения режима работы"""
+    try:
+        current_use_public = config.USE_PUBLIC_FOLDER
+        new_use_public = not current_use_public
+        
+        # Переключаем режим
+        set_mode(new_use_public)
+        
+        if new_use_public:
+            message = (
+                "🔄 Режим переключен на: 🔓 ПУБЛИЧНАЯ ПАПКА\n\n"
+                "Теперь приложение будет работать с публичной ссылкой на Яндекс.Диск\n"
+                "Убедитесь что установлены:\n"
+                "• PUBLIC_FOLDER_URL - ссылка на публичную папку"
+            )
+        else:
+            message = (
+                "🔄 Режим переключен на: 🔐 OAUTH ТОКЕН\n\n"
+                "Теперь приложение будет работать с OAuth токенами\n"
+                "Убедитесь что установлены:\n"
+                "• YANDEX_TOKEN_1 - токен исходного диска\n"
+                "• YANDEX_TOKEN_2 - токен целевого диска"
+            )
+        
+        update.message.reply_text(message)
+        logger.info(f"Режим переключен на: {'ПУБЛИЧНАЯ ПАПКА' if new_use_public else 'OAUTH ТОКЕН'}")
+    except Exception as e:
+        logger.error(f"Ошибка в handle_mode: {e}")
+        update.message.reply_text(f"❌ Ошибка при переключении режима: {str(e)}")
+
+
 def start_telegram_bot():
     """Запуск Telegram бота в отдельном потоке"""
     if not config.TELEGRAM_BOT_TOKEN or not config.TELEGRAM_CHAT_ID:
@@ -1014,6 +1063,8 @@ def start_telegram_bot():
                                                  if "Отследить" in update.message.text or "отследить" in update.message.text.lower()
                                                  else handle_report(update, context)
                                                  if "Отчёт" in update.message.text or "отчет" in update.message.text.lower() or "отчёт" in update.message.text.lower()
+                                                 else handle_mode(update, context)
+                                                 if "Режим" in update.message.text or "режим" in update.message.text.lower()
                                                  else None
                                              )))
         
