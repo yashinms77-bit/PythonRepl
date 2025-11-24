@@ -450,6 +450,82 @@ def send_daily_report():
     send_telegram_message(report)
 
 
+def archive_previous_version(token: str, folder_path: str, folder_name: str, 
+                            merged_pdf_path: str) -> Optional[str]:
+    """Сохранить предыдущую версию PDF с датой и временем"""
+    try:
+        # Путь к существующему объединённому PDF
+        current_remote_pdf = f"{folder_path}/{folder_name}.pdf"
+        
+        # Проверяем наличие текущей версии
+        headers = {'Authorization': f'OAuth {token}'}
+        url = f"{config.YANDEX_API_BASE}/resources"
+        params = {'path': current_remote_pdf}
+        
+        response = make_api_request(url, headers, params=params)
+        if response is None or response.status_code != 200:
+            # Файла нет - это первая версия
+            logger.info(f"Первая версия {folder_name}.pdf - архивировать нечего")
+            return None
+        
+        # Скачиваем текущую версию перед тем как загрузить новую
+        archive_name = datetime.now().strftime(f"{folder_name}_%Y-%m-%d_%H-%M-%S.pdf")
+        temp_archive_path = os.path.join(config.TEMP_PDF_DIR, archive_name)
+        
+        # Скачиваем текущий файл
+        download_url_params = {'path': current_remote_pdf}
+        download_response = make_api_request(url.replace('/resources', '/resources/download'), 
+                                            headers, params=download_url_params)
+        
+        if download_response is None:
+            logger.warning(f"Не удалось скачать текущую версию для архивирования: {folder_name}")
+            return None
+        
+        try:
+            file_download_url = download_response.json().get('href')
+            if not file_download_url:
+                logger.warning(f"Не получена ссылка для скачивания текущей версии: {folder_name}")
+                return None
+            
+            file_response = requests.get(file_download_url, timeout=60)
+            file_response.raise_for_status()
+            
+            # Сохраняем архив локально
+            os.makedirs(os.path.dirname(temp_archive_path), exist_ok=True)
+            with open(temp_archive_path, 'wb') as f:
+                f.write(file_response.content)
+            
+            logger.info(f"Текущая версия скачана для архивирования: {archive_name}")
+            
+            # Загружаем архив на диск в папку archives
+            archives_dir = f"{folder_path}/archives"
+            ensure_yandex_directory_exists(token, archives_dir)
+            
+            remote_archive_path = f"{archives_dir}/{archive_name}"
+            
+            if upload_file_to_yandex(token, temp_archive_path, remote_archive_path):
+                logger.info(f"Архивная версия загружена: {remote_archive_path}")
+                
+                # Удаляем локальный архив
+                try:
+                    os.remove(temp_archive_path)
+                except:
+                    pass
+                
+                return remote_archive_path
+            else:
+                logger.warning(f"Не удалось загрузить архивную версию: {folder_name}")
+                return None
+                
+        except Exception as e:
+            logger.error(f"Ошибка при архивировании версии {folder_name}: {e}")
+            return None
+            
+    except Exception as e:
+        logger.error(f"Ошибка при подготовке архивирования для {folder_name}: {e}")
+        return None
+
+
 def process_folder(folder_name: str, folder_path: str) -> bool:
     logger.info(f"Обработка папки: {folder_name}")
     
@@ -512,6 +588,13 @@ def process_folder(folder_name: str, folder_path: str) -> bool:
         return False
     
     remote_pdf_path = f"{folder_path}/{folder_name}.pdf"
+    
+    # Сохраняем предыдущую версию перед загрузкой новой (только для обновлений, не для новых папок)
+    archived_version = None
+    if not is_new_folder:
+        archived_version = archive_previous_version(config.YANDEX_TOKEN_2, folder_path, folder_name, merged_pdf_path)
+        if archived_version:
+            logger.info(f"✅ Предыдущая версия архивирована: {archived_version}")
     
     if not upload_file_to_yandex(config.YANDEX_TOKEN_2, merged_pdf_path, remote_pdf_path):
         logger.error(f"Не удалось загрузить PDF на Яндекс.Диск №2 для папки {folder_name}")
