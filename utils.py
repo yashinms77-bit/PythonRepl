@@ -981,11 +981,10 @@ def handle_start(update: Update, context):
     """Обработчик команды /start"""
     try:
         auto_scan_status = get_auto_scan_status()
-        scan_button_text = "⏸️ Отключить сканирование" if auto_scan_status else "▶️ Включить сканирование"
         
         keyboard = ReplyKeyboardMarkup(
             [[KeyboardButton("🔍 Отследить изменения"), KeyboardButton("📊 Отчёт")],
-             [KeyboardButton("⚙️ Режим"), KeyboardButton(scan_button_text)]],
+             [KeyboardButton("⚙️ Режим"), KeyboardButton("⏸️/▶️ Откл./Вкл. сканирование")]],
             resize_keyboard=True
         )
         
@@ -996,7 +995,7 @@ def handle_start(update: Update, context):
             "🔍 Отследить изменения - запустить проверку обновлений\n"
             "📊 Отчёт - получить статистику обработки\n"
             "⚙️ Режим - переключить между OAuth и публичной папкой\n"
-            f"⏸️/▶️ Управление сканированием\n\n"
+            "⏸️/▶️ Откл./Вкл. сканирование - управление автоматическими проверками\n\n"
             f"{status_text}",
             reply_markup=keyboard
         )
@@ -1113,7 +1112,7 @@ def handle_button_press(update: Update, context):
             handle_report(update, context)
         elif "Режим" in message_text or "режим" in message_text.lower():
             handle_mode(update, context)
-        elif "Сканирование" in message_text or "сканирование" in message_text.lower() or "⏸️" in message_text or "▶️" in message_text:
+        elif "Откл" in message_text or "Вкл" in message_text or "сканирование" in message_text.lower():
             handle_scan_toggle(update, context)
         else:
             logger.info(f"Неизвестная кнопка: {message_text}")
