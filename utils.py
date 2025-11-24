@@ -938,8 +938,8 @@ def check_and_process_folders():
     
     logger.info(f"Найдено папок: {len(folders)}")
     
-    # Параллельная обработка папок (5 потоков одновременно)
-    with ThreadPoolExecutor(max_workers=5) as executor:
+    # Параллельная обработка папок (15 потоков для максимальной параллелизации)
+    with ThreadPoolExecutor(max_workers=15) as executor:
         futures = []
         
         for folder in folders:
@@ -994,8 +994,8 @@ def check_and_process_folders_with_report() -> str:
     logger.info(f"Найдено папок: {len(folders)}")
     processed_count = 0
     
-    # Параллельная обработка папок (5 потоков одновременно)
-    with ThreadPoolExecutor(max_workers=5) as executor:
+    # Параллельная обработка папок (15 потоков для максимальной параллелизации)
+    with ThreadPoolExecutor(max_workers=15) as executor:
         futures = {}
         
         for folder in folders:
