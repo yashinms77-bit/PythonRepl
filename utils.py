@@ -715,12 +715,13 @@ def handle_start(update: Update, context):
     """Обработчик команды /start"""
     try:
         keyboard = ReplyKeyboardMarkup(
-            [[KeyboardButton("🔍 Отследить изменения")]],
+            [[KeyboardButton("🔍 Отследить изменения"), KeyboardButton("📊 Отчёт")]],
             resize_keyboard=True
         )
         update.message.reply_text(
             "👋 Привет! Я монитор PDF файлов с Яндекс.Диска.\n\n"
-            "Нажмите кнопку ниже чтобы запустить проверку обновлений прямо сейчас!",
+            "🔍 Отследить изменения - запустить проверку обновлений\n"
+            "📊 Отчёт - получить статистику обработки",
             reply_markup=keyboard
         )
         logger.info("Отправлена приветственная кнопка")
@@ -745,6 +746,23 @@ def handle_track_changes(update: Update, context):
         update.message.reply_text(f"❌ Ошибка при проверке: {str(e)}")
 
 
+def handle_report(update: Update, context):
+    """Обработчик кнопки 'Отчёт' для ручного генерирования отчёта"""
+    try:
+        update.message.reply_text("⏳ Генерирую отчёт...")
+        logger.info("Пользователь запросил отчёт")
+        
+        # Генерируем и отправляем отчет
+        report = generate_daily_report()
+        
+        # Отправляем отчет
+        update.message.reply_text(report)
+        logger.info(f"Отправлен вручную запрошенный отчёт")
+    except Exception as e:
+        logger.error(f"Ошибка в handle_report: {e}")
+        update.message.reply_text(f"❌ Ошибка при генерировании отчёта: {str(e)}")
+
+
 def start_telegram_bot():
     """Запуск Telegram бота в отдельном потоке"""
     if not config.TELEGRAM_BOT_TOKEN or not config.TELEGRAM_CHAT_ID:
@@ -758,9 +776,13 @@ def start_telegram_bot():
         # Регистрируем обработчики
         dispatcher.add_handler(CommandHandler('start', handle_start))
         dispatcher.add_handler(MessageHandler(Filters.text & ~Filters.command, 
-                                             lambda update, context: handle_track_changes(update, context) 
-                                             if "Отследить" in update.message.text or "отследить" in update.message.text.lower() 
-                                             else None))
+                                             lambda update, context: (
+                                                 handle_track_changes(update, context) 
+                                                 if "Отследить" in update.message.text or "отследить" in update.message.text.lower()
+                                                 else handle_report(update, context)
+                                                 if "Отчёт" in update.message.text or "отчет" in update.message.text.lower() or "отчёт" in update.message.text.lower()
+                                                 else None
+                                             )))
         
         # Запускаем бота
         updater.start_polling(timeout=10, drop_pending_updates=True)
