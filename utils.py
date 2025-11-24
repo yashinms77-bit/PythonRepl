@@ -4,11 +4,13 @@ import hashlib
 import logging
 import time
 import re
+import threading
 from datetime import datetime
 from typing import Dict, List, Tuple, Optional
 import requests
 from PyPDF2 import PdfMerger
-from telegram import Bot
+from telegram import Bot, ReplyKeyboardMarkup, KeyboardButton, Update
+from telegram.ext import Updater, CommandHandler, MessageHandler, Filters
 from telegram.error import TelegramError
 
 import config
@@ -416,3 +418,100 @@ def check_and_process_folders():
             logger.error(f"Ошибка при обработке папки {folder['name']}: {e}", exc_info=True)
     
     logger.info("Проверка папок завершена")
+
+
+def check_and_process_folders_with_report() -> str:
+    """Проверка папок и возврат отчета об изменениях"""
+    logger.info("Начало проверки папок (по запросу Telegram)")
+    
+    if not config.YANDEX_TOKEN_1:
+        logger.error("YANDEX_TOKEN_1 не задан")
+        return "❌ Ошибка: YANDEX_TOKEN_1 не задан"
+    
+    if not config.YANDEX_TOKEN_2:
+        logger.error("YANDEX_TOKEN_2 не задан")
+        return "❌ Ошибка: YANDEX_TOKEN_2 не задан"
+    
+    folders = list_all_project_folders(config.YANDEX_TOKEN_1, config.SOURCE_FOLDER_PATH)
+    
+    if not folders:
+        logger.info("Папки не найдены или ошибка доступа к Яндекс.Диску")
+        return "⚠️ Папки не найдены или ошибка доступа к Яндекс.Диску"
+    
+    logger.info(f"Найдено папок: {len(folders)}")
+    processed_count = 0
+    
+    for folder in folders:
+        try:
+            if process_folder(folder['name'], folder['path']):
+                processed_count += 1
+        except Exception as e:
+            logger.error(f"Ошибка при обработке папки {folder['name']}: {e}", exc_info=True)
+    
+    logger.info(f"Проверка папок завершена. Обработано: {processed_count}")
+    
+    if processed_count == 0:
+        return "ℹ️ Ничего нового"
+    else:
+        return f"✅ Вижу что то новенькое, запускаю сборку!\n\n🎯 Обработано папок: {processed_count}"
+
+
+def handle_start(update: Update, context):
+    """Обработчик команды /start"""
+    try:
+        keyboard = ReplyKeyboardMarkup(
+            [[KeyboardButton("🔍 Отследить изменения")]],
+            resize_keyboard=True
+        )
+        update.message.reply_text(
+            "👋 Привет! Я монитор PDF файлов с Яндекс.Диска.\n\n"
+            "Нажмите кнопку ниже чтобы запустить проверку обновлений прямо сейчас!",
+            reply_markup=keyboard
+        )
+        logger.info("Отправлена приветственная кнопка")
+    except Exception as e:
+        logger.error(f"Ошибка в handle_start: {e}")
+
+
+def handle_track_changes(update: Update, context):
+    """Обработчик кнопки 'Отследить изменения'"""
+    try:
+        update.message.reply_text("⏳ Проверяю обновления...")
+        logger.info("Пользователь запросил проверку изменений")
+        
+        # Выполняем проверку и получаем отчет
+        report = check_and_process_folders_with_report()
+        
+        # Отправляем отчет
+        update.message.reply_text(report)
+        logger.info(f"Отправлен отчет: {report}")
+    except Exception as e:
+        logger.error(f"Ошибка в handle_track_changes: {e}")
+        update.message.reply_text(f"❌ Ошибка при проверке: {str(e)}")
+
+
+def start_telegram_bot():
+    """Запуск Telegram бота в отдельном потоке"""
+    if not config.TELEGRAM_BOT_TOKEN or not config.TELEGRAM_CHAT_ID:
+        logger.warning("Telegram настройки не заданы, бот не запущен")
+        return None
+    
+    try:
+        updater = Updater(token=config.TELEGRAM_BOT_TOKEN, use_context=True)
+        dispatcher = updater.dispatcher
+        
+        # Регистрируем обработчики
+        dispatcher.add_handler(CommandHandler('start', handle_start))
+        dispatcher.add_handler(MessageHandler(Filters.text & ~Filters.command, 
+                                             lambda update, context: handle_track_changes(update, context) 
+                                             if "Отследить" in update.message.text or "отследить" in update.message.text.lower() 
+                                             else None))
+        
+        # Запускаем бота
+        updater.start_polling(timeout=10, drop_pending_updates=True)
+        logger.info("Telegram бот запущен")
+        
+        return updater
+    except Exception as e:
+        logger.error(f"Ошибка при запуске Telegram бота: {e}", exc_info=True)
+        return None

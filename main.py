@@ -1,9 +1,10 @@
 import time
 import schedule
 import logging
+import threading
 
 import config
-from utils import setup_logging, check_and_process_folders
+from utils import setup_logging, check_and_process_folders, start_telegram_bot
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,14 @@ def main():
         logger.info("Telegram уведомления: включены")
     else:
         logger.warning("Telegram уведомления: отключены (токены не заданы)")
+    
+    # Запускаем Telegram бота в отдельном потоке
+    bot_thread = None
+    if config.TELEGRAM_BOT_TOKEN and config.TELEGRAM_CHAT_ID:
+        logger.info("Запуск Telegram бота...")
+        bot_thread = threading.Thread(target=start_telegram_bot, daemon=True)
+        bot_thread.start()
+        time.sleep(2)  # Даём боту время на инициализацию
     
     logger.info("Выполняем первую проверку...")
     check_and_process_folders()
