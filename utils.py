@@ -66,7 +66,18 @@ def make_api_request(url: str, headers: dict, method: str = 'GET',
             else:
                 raise ValueError(f"Неподдерживаемый метод: {method}")
             
-            response.raise_for_status()
+            # Логируем статус ответа
+            logger.debug(f"API ответ (статус {response.status_code}): {response.text[:500]}")
+            
+            # Проверяем статус, но не вызываем исключение сразу
+            if response.status_code >= 400:
+                logger.warning(f"API ошибка (статус {response.status_code}): {response.text[:200]}")
+                if attempt < max_retries - 1:
+                    time.sleep(config.RETRY_DELAY)
+                    continue
+                else:
+                    return None
+            
             return response
         except requests.exceptions.RequestException as e:
             logger.warning(f"Попытка {attempt + 1}/{max_retries} не удалась: {e}")
@@ -178,6 +189,8 @@ def get_public_folder_contents(public_url: str, folder_path: str = '') -> Option
             logger.error(f"Не удалось извлечь ID из ссылки: {public_url}")
             return None
         
+        logger.info(f"Получение содержимого публичной папки. ID: {folder_id}, путь: {folder_path}")
+        
         url = f"https://disk.yandex.ru/public/api/disk/resources"
         params = {
             'public_key': folder_id,
@@ -186,19 +199,34 @@ def get_public_folder_contents(public_url: str, folder_path: str = '') -> Option
         }
         
         response = make_api_request(url, {}, params=params)
-        if response is None or response.status_code != 200:
-            logger.warning(f"Ошибка доступа к публичной папке: {response.status_code if response else 'no response'}")
+        if response is None:
+            logger.error(f"Нет ответа от API при запросе содержимого папки")
+            return None
+        
+        if response.status_code != 200:
+            logger.warning(f"Ошибка доступа к публичной папке (статус {response.status_code}): {response.text[:200]}")
+            return None
+        
+        # Проверяем что ответ не пустой
+        if not response.text:
+            logger.error(f"Пустой ответ от API")
             return None
         
         data = response.json()
-        return data.get('_embedded', {}).get('items', [])
+        items = data.get('_embedded', {}).get('items', [])
+        logger.info(f"Получено {len(items)} элементов из папки: {folder_path}")
+        return items
     except Exception as e:
-        logger.error(f"Ошибка при получении содержимого публичной папки: {e}")
+        logger.error(f"Ошибка при получении содержимого публичной папки: {e}", exc_info=True)
         return None
 
 
 def list_public_project_folders(public_url: str) -> List[dict]:
     """Получение списка папок из публичной папки"""
+    if not public_url:
+        logger.error("PUBLIC_FOLDER_URL не установлена. Установите переменную окружения PUBLIC_FOLDER_URL с ссылкой на публичную папку")
+        return []
+    
     folders = []
     items = get_public_folder_contents(public_url, '/')
     
