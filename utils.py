@@ -787,8 +787,8 @@ def process_public_folder(folder_name: str, folder_path: str, public_url: str) -
     return True
 
 
-def process_folder(folder_name: str, folder_path: str, skip_archive: bool = False) -> bool:
-    """Обработка папки. skip_archive=True отключает архивирование для быстрых проверок"""
+def process_folder(folder_name: str, folder_path: str) -> bool:
+    """Обработка папки"""
     logger.info(f"Обработка папки: {folder_name}")
     
     all_pdf_files = get_pdf_files_in_folder(config.YANDEX_TOKEN_1, folder_path)
@@ -853,7 +853,7 @@ def process_folder(folder_name: str, folder_path: str, skip_archive: bool = Fals
     
     # Сохраняем предыдущую версию перед загрузкой новой (только для обновлений, не для новых папок)
     archived_version = None
-    if not is_new_folder and not skip_archive:
+    if not is_new_folder:
         archived_version = archive_previous_version(config.YANDEX_TOKEN_2, folder_path, folder_name, merged_pdf_path)
         if archived_version:
             logger.info(f"✅ Предыдущая версия архивирована: {archived_version}")
@@ -948,7 +948,7 @@ def check_and_process_folders():
                     future = executor.submit(process_public_folder, folder['name'], 
                                            folder['path'], config.PUBLIC_FOLDER_URL)
                 else:
-                    future = executor.submit(process_folder, folder['name'], folder['path'], skip_archive=False)
+                    future = executor.submit(process_folder, folder['name'], folder['path'])
                 futures.append(future)
             except Exception as e:
                 logger.error(f"Ошибка при добавлении задачи для папки {folder['name']}: {e}", exc_info=True)
@@ -1004,8 +1004,7 @@ def check_and_process_folders_with_report() -> str:
                     future = executor.submit(process_public_folder, folder['name'], 
                                            folder['path'], config.PUBLIC_FOLDER_URL)
                 else:
-                    # Для быстрых проверок по Telegram отключаем архивирование (skip_archive=True)
-                    future = executor.submit(process_folder, folder['name'], folder['path'], skip_archive=True)
+                    future = executor.submit(process_folder, folder['name'], folder['path'])
                 futures[future] = folder['name']
             except Exception as e:
                 logger.error(f"Ошибка при добавлении задачи для папки {folder['name']}: {e}", exc_info=True)
