@@ -209,7 +209,45 @@ def merge_pdfs(pdf_paths: List[str], output_path: str) -> bool:
         return False
 
 
+def create_yandex_directory(token: str, dir_path: str) -> bool:
+    headers = {'Authorization': f'OAuth {token}'}
+    url = f"{config.YANDEX_API_BASE}/resources"
+    params = {'path': dir_path}
+    
+    response = make_api_request(url, headers, params=params, method='PUT')
+    if response is None:
+        return False
+    
+    logger.info(f"Создана директория на Яндекс.Диске: {dir_path}")
+    return True
+
+
+def ensure_yandex_directory_exists(token: str, dir_path: str) -> bool:
+    if not dir_path or dir_path == '/':
+        return True
+    
+    headers = {'Authorization': f'OAuth {token}'}
+    url = f"{config.YANDEX_API_BASE}/resources"
+    params = {'path': dir_path}
+    
+    response = make_api_request(url, headers, params=params)
+    
+    if response and response.status_code == 200:
+        return True
+    
+    parent_dir = os.path.dirname(dir_path)
+    if parent_dir and parent_dir != dir_path:
+        ensure_yandex_directory_exists(token, parent_dir)
+    
+    return create_yandex_directory(token, dir_path)
+
+
 def upload_file_to_yandex(token: str, local_path: str, remote_path: str) -> bool:
+    remote_dir = os.path.dirname(remote_path)
+    if remote_dir and remote_dir != '/':
+        if not ensure_yandex_directory_exists(token, remote_dir):
+            logger.warning(f"Не удалось создать директорию {remote_dir}, но продолжаем попытку загрузки")
+    
     headers = {'Authorization': f'OAuth {token}'}
     url = f"{config.YANDEX_API_BASE}/resources/upload"
     params = {'path': remote_path, 'overwrite': 'true'}
@@ -261,6 +299,9 @@ def send_telegram_message(message: str, document_path: Optional[str] = None) -> 
     except TelegramError as e:
         logger.error(f"Ошибка отправки в Telegram: {e}")
         return False
+    except Exception as e:
+        logger.error(f"Ошибка отправки в Telegram: {e}")
+        return False
 
 
 def process_folder(folder_name: str, folder_path: str) -> bool:
@@ -307,7 +348,8 @@ def process_folder(folder_name: str, folder_path: str) -> bool:
         logger.error(f"Не удалось объединить PDF для папки {folder_name}")
         return False
     
-    remote_pdf_path = f"/{folder_name}.pdf"
+    remote_pdf_path = f"{folder_path}/{folder_name}.pdf"
+    
     if not upload_file_to_yandex(config.YANDEX_TOKEN_2, merged_pdf_path, remote_pdf_path):
         logger.error(f"Не удалось загрузить PDF на Яндекс.Диск №2 для папки {folder_name}")
         return False
