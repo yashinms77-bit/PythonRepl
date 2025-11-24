@@ -5,6 +5,8 @@ import logging
 import time
 import re
 import threading
+import zipfile
+import shutil
 from datetime import datetime
 from typing import Dict, List, Tuple, Optional
 import requests
@@ -275,7 +277,100 @@ def upload_file_to_yandex(token: str, local_path: str, remote_path: str) -> bool
         return False
 
 
-def send_telegram_message(message: str, document_path: Optional[str] = None) -> bool:
+def get_public_file_link(token: str, file_path: str) -> Optional[str]:
+    """Получить публичную ссылку на файл из Яндекс.Диска"""
+    headers = {'Authorization': f'OAuth {token}'}
+    url = f"{config.YANDEX_API_BASE}/resources"
+    params = {'path': file_path}
+    
+    response = make_api_request(url, headers, params=params)
+    if response is None:
+        return None
+    
+    try:
+        data = response.json()
+        public_url = data.get('public_url')
+        if public_url:
+            logger.info(f"Получена публичная ссылка: {public_url}")
+            return public_url
+        
+        # Если файл ещё не опубликован, опубликуем его
+        url_publish = f"{config.YANDEX_API_BASE}/resources/publish"
+        params_publish = {'path': file_path}
+        response_publish = make_api_request(url_publish, headers, params=params_publish, method='PUT')
+        
+        if response_publish is not None:
+            data_publish = response_publish.json()
+            public_url = data_publish.get('public_url')
+            if public_url:
+                logger.info(f"Файл опубликован, ссылка: {public_url}")
+                return public_url
+        
+        return None
+    except Exception as e:
+        logger.error(f"Ошибка при получении ссылки на файл {file_path}: {e}")
+        return None
+
+
+def extract_archives_in_folder(token: str, folder_path: str, temp_dir: str) -> List[str]:
+    """Распакует ZIP/RAR архивы и вернёт пути к извлечённым PDF файлам"""
+    items = get_folder_contents(token, folder_path)
+    extracted_pdfs = []
+    
+    if items is None:
+        return extracted_pdfs
+    
+    for item in items:
+        if item.get('type') == 'file':
+            filename = item.get('name', '').lower()
+            if filename.endswith('.zip') or filename.endswith('.rar'):
+                try:
+                    # Скачиваем архив
+                    archive_local_path = os.path.join(temp_dir, item['name'])
+                    if not download_file(token, item['path'], archive_local_path):
+                        logger.warning(f"Не удалось скачать архив: {item['name']}")
+                        continue
+                    
+                    # Распаковываем архив
+                    extract_dir = os.path.join(temp_dir, f"extracted_{int(time.time())}")
+                    os.makedirs(extract_dir, exist_ok=True)
+                    
+                    if filename.endswith('.zip'):
+                        with zipfile.ZipFile(archive_local_path, 'r') as zip_ref:
+                            zip_ref.extractall(extract_dir)
+                    else:
+                        # Для RAR используем встроенные средства
+                        import subprocess
+                        try:
+                            subprocess.run(['unar', archive_local_path, '-o', extract_dir], 
+                                         check=True, timeout=30)
+                        except:
+                            logger.warning(f"Не удалось распаковать RAR архив: {item['name']}")
+                            continue
+                    
+                    # Ищем PDF файлы в распакованных файлах
+                    for root, dirs, files in os.walk(extract_dir):
+                        for file in files:
+                            if file.lower().endswith('.pdf'):
+                                pdf_path = os.path.join(root, file)
+                                extracted_pdfs.append(pdf_path)
+                                logger.info(f"Извлечён PDF из архива: {file}")
+                    
+                    # Удаляем скачанный архив
+                    try:
+                        os.remove(archive_local_path)
+                    except:
+                        pass
+                    
+                except Exception as e:
+                    logger.error(f"Ошибка при обработке архива {item['name']}: {e}")
+    
+    return extracted_pdfs
+
+
+def send_telegram_message(message: str, document_path: Optional[str] = None, 
+                         file_link: Optional[str] = None) -> bool:
+    """Отправить сообщение в Telegram с опциональной ссылкой на файл"""
     if not config.TELEGRAM_BOT_TOKEN or not config.TELEGRAM_CHAT_ID:
         logger.warning("Telegram настройки не заданы, пропускаем отправку сообщения")
         return False
@@ -283,17 +378,23 @@ def send_telegram_message(message: str, document_path: Optional[str] = None) -> 
     try:
         bot = Bot(token=config.TELEGRAM_BOT_TOKEN)
         
+        # Добавляем ссылку к сообщению если есть
+        if file_link:
+            message = f"{message}\n\n🔗 <a href='{file_link}'>Открыть файл</a>"
+        
         if document_path and os.path.exists(document_path):
             with open(document_path, 'rb') as doc:
                 bot.send_document(
                     chat_id=config.TELEGRAM_CHAT_ID,
                     document=doc,
-                    caption=message
+                    caption=message,
+                    parse_mode='HTML'
                 )
         else:
             bot.send_message(
                 chat_id=config.TELEGRAM_CHAT_ID,
-                text=message
+                text=message,
+                parse_mode='HTML'
             )
         
         logger.info("Сообщение отправлено в Telegram")
@@ -304,6 +405,49 @@ def send_telegram_message(message: str, document_path: Optional[str] = None) -> 
     except Exception as e:
         logger.error(f"Ошибка отправки в Telegram: {e}")
         return False
+
+
+# Глобальная статистика для периодических отчётов
+stats_data = {
+    'processed_folders': 0,
+    'uploaded_files': 0,
+    'errors': 0,
+    'last_report_time': None
+}
+
+
+def update_stats(processed: int = 0, uploaded: int = 0, errors: int = 0):
+    """Обновить статистику"""
+    global stats_data
+    stats_data['processed_folders'] += processed
+    stats_data['uploaded_files'] += uploaded
+    stats_data['errors'] += errors
+
+
+def generate_daily_report() -> str:
+    """Сгенерировать дневной отчёт"""
+    global stats_data
+    report = (
+        f"📊 Дневной отчёт\n\n"
+        f"✅ Обработано папок: {stats_data['processed_folders']}\n"
+        f"📤 Загружено файлов: {stats_data['uploaded_files']}\n"
+        f"❌ Ошибок: {stats_data['errors']}\n"
+        f"🕐 Время: {datetime.now().strftime('%H:%M:%S')}"
+    )
+    
+    # Сбрасываем счётчики
+    stats_data['processed_folders'] = 0
+    stats_data['uploaded_files'] = 0
+    stats_data['errors'] = 0
+    stats_data['last_report_time'] = datetime.now()
+    
+    return report
+
+
+def send_daily_report():
+    """Отправить дневной отчёт в Telegram"""
+    report = generate_daily_report()
+    send_telegram_message(report)
 
 
 def process_folder(folder_name: str, folder_path: str) -> bool:
@@ -347,8 +491,15 @@ def process_folder(folder_name: str, folder_path: str) -> bool:
         if download_file(config.YANDEX_TOKEN_1, pdf_file['path'], local_path):
             downloaded_files.append((local_path, pdf_file['name']))
     
+    # Обработка архивов ZIP/RAR
+    extracted_archives = extract_archives_in_folder(config.YANDEX_TOKEN_1, folder_path, temp_dir)
+    for archive_pdf in extracted_archives:
+        filename = os.path.basename(archive_pdf)
+        downloaded_files.append((archive_pdf, filename))
+    
     if not downloaded_files:
         logger.error(f"Не удалось скачать файлы из папки {folder_name}")
+        update_stats(errors=1)
         return False
     
     downloaded_files.sort(key=lambda x: extract_sheet_number(x[1]))
@@ -357,16 +508,21 @@ def process_folder(folder_name: str, folder_path: str) -> bool:
     merged_pdf_path = os.path.join(temp_dir, f"{folder_name}.pdf")
     if not merge_pdfs(sorted_pdf_paths, merged_pdf_path):
         logger.error(f"Не удалось объединить PDF для папки {folder_name}")
+        update_stats(errors=1)
         return False
     
     remote_pdf_path = f"{folder_path}/{folder_name}.pdf"
     
     if not upload_file_to_yandex(config.YANDEX_TOKEN_2, merged_pdf_path, remote_pdf_path):
         logger.error(f"Не удалось загрузить PDF на Яндекс.Диск №2 для папки {folder_name}")
+        update_stats(errors=1)
         return False
     
+    # Получаем публичную ссылку на файл
+    file_link = get_public_file_link(config.YANDEX_TOKEN_2, remote_pdf_path)
+    
     if is_new_folder:
-        message = f"🆕 Новая папка собрана: {folder_name}\n\nКоличество файлов: {len(pdf_files)}"
+        message = f"🆕 Новая папка собрана: {folder_name}\n\nКоличество файлов: {len(downloaded_files)}"
     else:
         change_text = []
         if changes['added']:
@@ -378,13 +534,16 @@ def process_folder(folder_name: str, folder_path: str) -> bool:
         
         message = f"🔄 Папка обновлена: {folder_name}\n\n" + '\n'.join(change_text)
     
-    send_telegram_message(message, merged_pdf_path)
+    send_telegram_message(message, merged_pdf_path, file_link)
     
     folder_hashes[folder_path] = current_hash
     file_snapshots[folder_path] = pdf_files
     
     save_json_file(config.FOLDER_HASHES_FILE, folder_hashes)
     save_json_file(config.FILE_SNAPSHOTS_FILE, file_snapshots)
+    
+    # Обновляем статистику
+    update_stats(processed=1, uploaded=1)
     
     try:
         for file_path, _ in downloaded_files:
@@ -394,6 +553,10 @@ def process_folder(folder_name: str, folder_path: str) -> bool:
             os.remove(merged_pdf_path)
         if os.path.exists(temp_dir):
             os.rmdir(temp_dir)
+        # Очищаем распакованные файлы
+        for item in os.listdir(temp_dir):
+            if item.startswith('extracted_'):
+                shutil.rmtree(os.path.join(temp_dir, item), ignore_errors=True)
     except Exception as e:
         logger.warning(f"Не удалось удалить временные файлы: {e}")
     

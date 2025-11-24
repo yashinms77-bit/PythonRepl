@@ -4,7 +4,7 @@ import logging
 import threading
 
 import config
-from utils import setup_logging, check_and_process_folders, start_telegram_bot
+from utils import setup_logging, check_and_process_folders, start_telegram_bot, send_daily_report
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +46,10 @@ def main():
     check_and_process_folders()
     
     schedule.every(config.CHECK_INTERVAL_MINUTES).minutes.do(check_and_process_folders)
+    
+    # Периодический дневной отчёт (каждый день в 20:00)
+    schedule.every().day.at("20:00").do(send_daily_report)
+    logger.info("Расписание: дневной отчёт каждый день в 20:00")
     
     logger.info("Планировщик запущен. Ожидание следующей проверки...")
     

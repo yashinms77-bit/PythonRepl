@@ -4,6 +4,7 @@ expertMode = true
 
 [nix]
 channel = "stable-25_05"
+packages = ["bzip2", "cabextract", "diffutils", "file", "gnugrep", "gnutar", "gzip", "lzip", "p7zip", "xz", "zip", "zpaq"]
 
 [workflows]
 runButton = "Project"
