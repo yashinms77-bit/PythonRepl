@@ -1100,6 +1100,27 @@ def handle_scan_toggle(update: Update, context):
         update.message.reply_text(f"❌ Ошибка при переключении сканирования: {str(e)}")
 
 
+def handle_button_press(update: Update, context):
+    """Обработчик нажатия кнопок"""
+    try:
+        message_text = update.message.text
+        logger.info(f"Нажата кнопка: '{message_text}'")
+        
+        # Проверяем какая кнопка нажата
+        if "Отследить" in message_text or "отследить" in message_text.lower():
+            handle_track_changes(update, context)
+        elif "Отчёт" in message_text or "отчет" in message_text.lower():
+            handle_report(update, context)
+        elif "Режим" in message_text or "режим" in message_text.lower():
+            handle_mode(update, context)
+        elif "Сканирование" in message_text or "сканирование" in message_text.lower() or "⏸️" in message_text or "▶️" in message_text:
+            handle_scan_toggle(update, context)
+        else:
+            logger.info(f"Неизвестная кнопка: {message_text}")
+    except Exception as e:
+        logger.error(f"Ошибка в handle_button_press: {e}", exc_info=True)
+
+
 def start_telegram_bot():
     """Запуск Telegram бота в отдельном потоке"""
     if not config.TELEGRAM_BOT_TOKEN or not config.TELEGRAM_CHAT_ID:
@@ -1112,18 +1133,7 @@ def start_telegram_bot():
         
         # Регистрируем обработчики
         dispatcher.add_handler(CommandHandler('start', handle_start))
-        dispatcher.add_handler(MessageHandler(Filters.text & ~Filters.command, 
-                                             lambda update, context: (
-                                                 handle_track_changes(update, context) 
-                                                 if "Отследить" in update.message.text or "отследить" in update.message.text.lower()
-                                                 else handle_report(update, context)
-                                                 if "Отчёт" in update.message.text or "отчет" in update.message.text.lower() or "отчёт" in update.message.text.lower()
-                                                 else handle_mode(update, context)
-                                                 if "Режим" in update.message.text or "режим" in update.message.text.lower()
-                                                 else handle_scan_toggle(update, context)
-                                                 if "Сканирование" in update.message.text or "сканирование" in update.message.text.lower() or "⏸️" in update.message.text or "▶️" in update.message.text
-                                                 else None
-                                             )))
+        dispatcher.add_handler(MessageHandler(Filters.text & ~Filters.command, handle_button_press))
         
         # Запускаем бота
         updater.start_polling(timeout=10, drop_pending_updates=True)
