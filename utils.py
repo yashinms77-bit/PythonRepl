@@ -9,6 +9,7 @@ import zipfile
 import shutil
 from datetime import datetime
 from typing import Dict, List, Tuple, Optional
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 from PyPDF2 import PdfMerger
 from telegram import Bot, ReplyKeyboardMarkup, KeyboardButton, Update
@@ -882,14 +883,27 @@ def check_and_process_folders():
     
     logger.info(f"Найдено папок: {len(folders)}")
     
-    for folder in folders:
-        try:
-            if config.USE_PUBLIC_FOLDER:
-                process_public_folder(folder['name'], folder['path'], config.PUBLIC_FOLDER_URL)
-            else:
-                process_folder(folder['name'], folder['path'])
-        except Exception as e:
-            logger.error(f"Ошибка при обработке папки {folder['name']}: {e}", exc_info=True)
+    # Параллельная обработка папок (5 потоков одновременно)
+    with ThreadPoolExecutor(max_workers=5) as executor:
+        futures = []
+        
+        for folder in folders:
+            try:
+                if config.USE_PUBLIC_FOLDER:
+                    future = executor.submit(process_public_folder, folder['name'], 
+                                           folder['path'], config.PUBLIC_FOLDER_URL)
+                else:
+                    future = executor.submit(process_folder, folder['name'], folder['path'])
+                futures.append(future)
+            except Exception as e:
+                logger.error(f"Ошибка при добавлении задачи для папки {folder['name']}: {e}", exc_info=True)
+        
+        # Ждем завершения всех задач
+        for future in as_completed(futures):
+            try:
+                future.result()
+            except Exception as e:
+                logger.error(f"Ошибка при обработке папки: {e}", exc_info=True)
     
     logger.info("Проверка папок завершена")
 
@@ -925,16 +939,29 @@ def check_and_process_folders_with_report() -> str:
     logger.info(f"Найдено папок: {len(folders)}")
     processed_count = 0
     
-    for folder in folders:
-        try:
-            if config.USE_PUBLIC_FOLDER:
-                if process_public_folder(folder['name'], folder['path'], config.PUBLIC_FOLDER_URL):
+    # Параллельная обработка папок (5 потоков одновременно)
+    with ThreadPoolExecutor(max_workers=5) as executor:
+        futures = {}
+        
+        for folder in folders:
+            try:
+                if config.USE_PUBLIC_FOLDER:
+                    future = executor.submit(process_public_folder, folder['name'], 
+                                           folder['path'], config.PUBLIC_FOLDER_URL)
+                else:
+                    future = executor.submit(process_folder, folder['name'], folder['path'])
+                futures[future] = folder['name']
+            except Exception as e:
+                logger.error(f"Ошибка при добавлении задачи для папки {folder['name']}: {e}", exc_info=True)
+        
+        # Ждем завершения всех задач и подсчитываем обработанные
+        for future in as_completed(futures):
+            try:
+                result = future.result()
+                if result:
                     processed_count += 1
-            else:
-                if process_folder(folder['name'], folder['path']):
-                    processed_count += 1
-        except Exception as e:
-            logger.error(f"Ошибка при обработке папки {folder['name']}: {e}", exc_info=True)
+            except Exception as e:
+                logger.error(f"Ошибка при обработке папки {futures[future]}: {e}", exc_info=True)
     
     logger.info(f"Проверка папок завершена. Обработано: {processed_count}")
     
