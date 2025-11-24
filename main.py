@@ -18,17 +18,6 @@ def main():
     logger.info("Запуск приложения обработки PDF с Яндекс.Диска")
     logger.info("=" * 60)
     
-    # Загружаем сохранённый режим работы из mode_config.json
-    # Если пользователь переключил режим через Telegram кнопку, это значение сохранится
-    if os.path.exists(config.MODE_CONFIG_FILE):
-        try:
-            mode_config = load_json_file(config.MODE_CONFIG_FILE)
-            if 'use_public_folder' in mode_config:
-                config.USE_PUBLIC_FOLDER = mode_config['use_public_folder']
-                logger.info(f"✅ Загружен сохранённый режим работы: {'ПУБЛИЧНАЯ ПАПКА' if config.USE_PUBLIC_FOLDER else 'OAUTH ТОКЕН'}")
-        except Exception as e:
-            logger.warning(f"Не удалось загрузить режим из {config.MODE_CONFIG_FILE}: {e}")
-    
     if not config.YANDEX_TOKEN_1:
         logger.error("КРИТИЧЕСКАЯ ОШИБКА: YANDEX_TOKEN_1 не задан!")
         logger.error("Установите переменную окружения YANDEX_TOKEN_1")

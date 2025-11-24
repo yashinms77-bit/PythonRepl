@@ -173,141 +173,6 @@ def list_all_project_folders(token: str, root_path: str) -> List[dict]:
     return folders
 
 
-def get_public_folder_id_from_url(url: str) -> Optional[str]:
-    """Извлечение ID публичной папки из ссылки Яндекс.Диска"""
-    match = re.search(r'd/([^/?]+)', url)
-    if match:
-        return match.group(1)
-    return None
-
-
-def get_public_folder_contents(public_url: str, folder_path: str = '') -> Optional[List[dict]]:
-    """Получение содержимого публичной папки (без OAuth)"""
-    try:
-        folder_id = get_public_folder_id_from_url(public_url)
-        if not folder_id:
-            logger.error(f"Не удалось извлечь ID из ссылки: {public_url}")
-            return None
-        
-        logger.info(f"Получение содержимого публичной папки. ID: {folder_id}, путь: {folder_path}")
-        
-        url = f"https://cloud-api.yandex.net/v1/disk/public/resources"
-        params = {
-            'public_key': folder_id,
-            'path': folder_path,
-            'limit': 1000
-        }
-        
-        response = make_api_request(url, {}, params=params)
-        if response is None:
-            logger.error(f"Нет ответа от API при запросе содержимого папки")
-            return None
-        
-        logger.debug(f"API ответ статус: {response.status_code}")
-        logger.debug(f"API ответ текст: {response.text[:500]}")
-        
-        if response.status_code != 200:
-            logger.warning(f"Ошибка доступа к публичной папке (статус {response.status_code}): {response.text[:200]}")
-            return None
-        
-        # Проверяем что ответ не пустой
-        if not response.text:
-            logger.error(f"Пустой ответ от API для пути: {folder_path}")
-            return None
-        
-        try:
-            data = response.json()
-            items = data.get('_embedded', {}).get('items', [])
-            logger.info(f"Получено {len(items)} элементов из папки: {folder_path}")
-            return items
-        except Exception as json_err:
-            logger.error(f"Ошибка при парсинге JSON ответа API: {json_err}")
-            logger.error(f"Текст ответа: {response.text[:500]}")
-            return None
-    except Exception as e:
-        logger.error(f"Ошибка при получении содержимого публичной папки: {e}", exc_info=True)
-        return None
-
-
-def list_public_project_folders(public_url: str) -> List[dict]:
-    """Получение списка папок из публичной папки"""
-    if not public_url:
-        logger.error("PUBLIC_FOLDER_URL не установлена. Установите переменную окружения PUBLIC_FOLDER_URL с ссылкой на публичную папку")
-        return []
-    
-    folders = []
-    items = get_public_folder_contents(public_url, '/')
-    
-    if items is None:
-        return []
-    
-    for item in items:
-        if item.get('type') == 'dir':
-            folders.append({
-                'name': item.get('name'),
-                'path': item.get('path')
-            })
-    
-    return folders
-
-
-def get_public_pdf_files_in_folder(public_url: str, folder_path: str) -> List[dict]:
-    """Получение списка PDF файлов из публичной папки"""
-    items = get_public_folder_contents(public_url, folder_path)
-    
-    if items is None:
-        return []
-    
-    pdf_files = []
-    for item in items:
-        if item.get('type') == 'file' and item.get('name', '').lower().endswith('.pdf'):
-            pdf_files.append({
-                'name': item.get('name'),
-                'path': item.get('path'),
-                'size': item.get('size', 0),
-                'modified': item.get('modified', ''),
-                'md5': item.get('md5', '')
-            })
-    
-    return pdf_files
-
-
-def download_public_file(public_url: str, file_path: str, local_path: str) -> bool:
-    """Скачивание файла из публичной папки (без OAuth)"""
-    try:
-        folder_id = get_public_folder_id_from_url(public_url)
-        if not folder_id:
-            logger.error(f"Не удалось извлечь ID из ссылки: {public_url}")
-            return False
-        
-        url = "https://cloud-api.yandex.net/v1/disk/public/resources/download"
-        params = {
-            'public_key': folder_id,
-            'path': file_path
-        }
-        
-        response = make_api_request(url, {}, params=params)
-        if response is None or response.status_code != 200:
-            logger.error(f"Не удалось получить ссылку скачивания для {file_path}")
-            return False
-        
-        download_url = response.json().get('href')
-        if not download_url:
-            logger.error(f"Не получена ссылка скачивания для {file_path}")
-            return False
-        
-        file_response = requests.get(download_url, timeout=60)
-        file_response.raise_for_status()
-        
-        os.makedirs(os.path.dirname(local_path), exist_ok=True)
-        with open(local_path, 'wb') as f:
-            f.write(file_response.content)
-        
-        logger.info(f"Файл скачан из публичной папки: {file_path}")
-        return True
-    except Exception as e:
-        logger.error(f"Ошибка при скачивании файла {file_path} из публичной папки: {e}")
-        return False
 
 
 def get_pdf_files_in_folder(token: str, folder_path: str) -> List[dict]:
@@ -729,98 +594,6 @@ def archive_previous_version(token: str, folder_path: str, folder_name: str,
         return None
 
 
-def process_public_folder(folder_name: str, folder_path: str, public_url: str) -> bool:
-    """Обработка папки в режиме публичного доступа (без OAuth)"""
-    logger.info(f"Обработка публичной папки: {folder_name}")
-    
-    all_pdf_files = get_public_pdf_files_in_folder(public_url, folder_path)
-    if not all_pdf_files:
-        logger.info(f"В папке {folder_name} нет PDF файлов")
-        return False
-    
-    # Исключаем сам объединённый PDF файл
-    merged_pdf_name = f"{folder_name}.pdf"
-    pdf_files = [f for f in all_pdf_files if f['name'].lower() != merged_pdf_name.lower()]
-    
-    if not pdf_files:
-        logger.info(f"В папке {folder_name} нет исходных PDF файлов (только объединённый)")
-        return False
-    
-    current_hash = calculate_folder_hash(pdf_files)
-    
-    folder_hashes = load_json_file(config.FOLDER_HASHES_FILE)
-    file_snapshots = load_json_file(config.FILE_SNAPSHOTS_FILE)
-    
-    old_hash = folder_hashes.get(folder_path)
-    old_files = file_snapshots.get(folder_path, [])
-    
-    if old_hash == current_hash:
-        logger.info(f"Папка {folder_name} не изменилась")
-        return False
-    
-    is_new_folder = old_hash is None
-    changes = detect_changes(old_files, pdf_files) if not is_new_folder else None
-    
-    temp_dir = os.path.join(config.TEMP_PDF_DIR, folder_name)
-    os.makedirs(temp_dir, exist_ok=True)
-    
-    downloaded_files = []
-    for pdf_file in pdf_files:
-        local_path = os.path.join(temp_dir, pdf_file['name'])
-        if download_public_file(public_url, pdf_file['path'], local_path):
-            downloaded_files.append((local_path, pdf_file['name']))
-    
-    if not downloaded_files:
-        logger.error(f"Не удалось скачать файлы из папки {folder_name}")
-        update_stats(errors=1)
-        return False
-    
-    downloaded_files.sort(key=lambda x: extract_sheet_number(x[1]))
-    sorted_pdf_paths = [path for path, _ in downloaded_files]
-    
-    merged_pdf_path = os.path.join(temp_dir, f"{folder_name}.pdf")
-    if not merge_pdfs(sorted_pdf_paths, merged_pdf_path):
-        logger.error(f"Не удалось объединить PDF для папки {folder_name}")
-        update_stats(errors=1)
-        return False
-    
-    if is_new_folder:
-        message = f"🆕 Новая папка собрана: {folder_name}\n\nКоличество файлов: {len(downloaded_files)}"
-    else:
-        change_text = []
-        if changes['added']:
-            change_text.append(f"➕ Добавлено: {', '.join(changes['added'])}")
-        if changes['deleted']:
-            change_text.append(f"➖ Удалено: {', '.join(changes['deleted'])}")
-        if changes['modified']:
-            change_text.append(f"✏️ Изменено: {', '.join(changes['modified'])}")
-        
-        message = f"🔄 Папка обновлена: {folder_name}\n\n" + '\n'.join(change_text)
-    
-    # В режиме публичного доступа отправляем только сообщение (без загрузки на второй диск)
-    send_telegram_message(message, merged_pdf_path, None)
-    
-    folder_hashes[folder_path] = current_hash
-    file_snapshots[folder_path] = pdf_files
-    
-    save_json_file(config.FOLDER_HASHES_FILE, folder_hashes)
-    save_json_file(config.FILE_SNAPSHOTS_FILE, file_snapshots)
-    
-    update_stats(processed=1)
-    
-    try:
-        for file_path, _ in downloaded_files:
-            if os.path.exists(file_path):
-                os.remove(file_path)
-        if os.path.exists(merged_pdf_path):
-            os.remove(merged_pdf_path)
-        if os.path.exists(temp_dir):
-            os.rmdir(temp_dir)
-    except Exception as e:
-        logger.warning(f"Не удалось удалить временные файлы: {e}")
-    
-    logger.info(f"Публичная папка {folder_name} успешно обработана")
-    return True
 
 
 def process_folder(folder_name: str, folder_path: str) -> bool:
@@ -948,25 +721,16 @@ def process_folder(folder_name: str, folder_path: str) -> bool:
 def check_and_process_folders():
     logger.info("Начало проверки папок")
     
-    # Выбор режима работы
-    if config.USE_PUBLIC_FOLDER:
-        logger.info("🔓 Режим работы: ПУБЛИЧНАЯ ПАПКА")
-        if not config.PUBLIC_FOLDER_URL:
-            logger.error("USE_PUBLIC_FOLDER включен, но PUBLIC_FOLDER_URL не задан")
-            return
-        
-        folders = list_public_project_folders(config.PUBLIC_FOLDER_URL)
-    else:
-        logger.info("🔐 Режим работы: OAUTH ТОКЕН")
-        if not config.YANDEX_TOKEN_1:
-            logger.error("YANDEX_TOKEN_1 не задан")
-            return
-        
-        if not config.YANDEX_TOKEN_2:
-            logger.error("YANDEX_TOKEN_2 не задан")
-            return
-        
-        folders = list_all_project_folders(config.YANDEX_TOKEN_1, config.SOURCE_FOLDER_PATH)
+    logger.info("🔐 Режим работы: OAUTH ТОКЕН")
+    if not config.YANDEX_TOKEN_1:
+        logger.error("YANDEX_TOKEN_1 не задан")
+        return
+    
+    if not config.YANDEX_TOKEN_2:
+        logger.error("YANDEX_TOKEN_2 не задан")
+        return
+    
+    folders = list_all_project_folders(config.YANDEX_TOKEN_1, config.SOURCE_FOLDER_PATH)
     
     if not folders:
         logger.info("Папки не найдены или ошибка доступа к Яндекс.Диску")
@@ -980,11 +744,7 @@ def check_and_process_folders():
         
         for folder in folders:
             try:
-                if config.USE_PUBLIC_FOLDER:
-                    future = executor.submit(process_public_folder, folder['name'], 
-                                           folder['path'], config.PUBLIC_FOLDER_URL)
-                else:
-                    future = executor.submit(process_folder, folder['name'], folder['path'])
+                future = executor.submit(process_folder, folder['name'], folder['path'])
                 futures.append(future)
             except Exception as e:
                 logger.error(f"Ошибка при добавлении задачи для папки {folder['name']}: {e}", exc_info=True)
@@ -1003,25 +763,16 @@ def check_and_process_folders_with_report() -> str:
     """Проверка папок и возврат отчета об изменениях"""
     logger.info("Начало проверки папок (по запросу Telegram)")
     
-    # Выбор режима работы
-    if config.USE_PUBLIC_FOLDER:
-        logger.info("🔓 Режим работы: ПУБЛИЧНАЯ ПАПКА")
-        if not config.PUBLIC_FOLDER_URL:
-            logger.error("USE_PUBLIC_FOLDER включен, но PUBLIC_FOLDER_URL не задан")
-            return "❌ Ошибка: PUBLIC_FOLDER_URL не задан"
-        
-        folders = list_public_project_folders(config.PUBLIC_FOLDER_URL)
-    else:
-        logger.info("🔐 Режим работы: OAUTH ТОКЕН")
-        if not config.YANDEX_TOKEN_1:
-            logger.error("YANDEX_TOKEN_1 не задан")
-            return "❌ Ошибка: YANDEX_TOKEN_1 не задан"
-        
-        if not config.YANDEX_TOKEN_2:
-            logger.error("YANDEX_TOKEN_2 не задан")
-            return "❌ Ошибка: YANDEX_TOKEN_2 не задан"
-        
-        folders = list_all_project_folders(config.YANDEX_TOKEN_1, config.SOURCE_FOLDER_PATH)
+    logger.info("🔐 Режим работы: OAUTH ТОКЕН")
+    if not config.YANDEX_TOKEN_1:
+        logger.error("YANDEX_TOKEN_1 не задан")
+        return "❌ Ошибка: YANDEX_TOKEN_1 не задан"
+    
+    if not config.YANDEX_TOKEN_2:
+        logger.error("YANDEX_TOKEN_2 не задан")
+        return "❌ Ошибка: YANDEX_TOKEN_2 не задан"
+    
+    folders = list_all_project_folders(config.YANDEX_TOKEN_1, config.SOURCE_FOLDER_PATH)
     
     if not folders:
         logger.info("Папки не найдены или ошибка доступа к Яндекс.Диску")
@@ -1036,11 +787,7 @@ def check_and_process_folders_with_report() -> str:
         
         for folder in folders:
             try:
-                if config.USE_PUBLIC_FOLDER:
-                    future = executor.submit(process_public_folder, folder['name'], 
-                                           folder['path'], config.PUBLIC_FOLDER_URL)
-                else:
-                    future = executor.submit(process_folder, folder['name'], folder['path'])
+                future = executor.submit(process_folder, folder['name'], folder['path'])
                 futures[future] = folder['name']
             except Exception as e:
                 logger.error(f"Ошибка при добавлении задачи для папки {folder['name']}: {e}", exc_info=True)
@@ -1062,19 +809,6 @@ def check_and_process_folders_with_report() -> str:
         return f"✅ Вижу что то новенькое, запускаю сборку!\n\n🎯 Обработано папок: {processed_count}"
 
 
-def get_current_mode() -> str:
-    """Получить текущий режим работы"""
-    mode_config = load_json_file(config.MODE_CONFIG_FILE)
-    return mode_config.get('use_public_folder', config.USE_PUBLIC_FOLDER)
-
-
-def set_mode(use_public: bool):
-    """Установить режим работы"""
-    mode_config = load_json_file(config.MODE_CONFIG_FILE)
-    mode_config['use_public_folder'] = use_public
-    save_json_file(config.MODE_CONFIG_FILE, mode_config)
-    # Обновляем глобальный конфиг
-    config.USE_PUBLIC_FOLDER = use_public
 
 
 def get_scan_config() -> dict:
@@ -1102,7 +836,7 @@ def handle_start(update: Update, context):
         
         keyboard = ReplyKeyboardMarkup(
             [[KeyboardButton("🔍 Отследить изменения"), KeyboardButton("📊 Отчёт")],
-             [KeyboardButton("⚙️ Режим"), KeyboardButton("⏸️/▶️ Откл./Вкл. сканирование")]],
+             [KeyboardButton("⏸️/▶️ Откл./Вкл. сканирование")]],
             resize_keyboard=True
         )
         
@@ -1112,7 +846,6 @@ def handle_start(update: Update, context):
             "👋 Привет! Я монитор PDF файлов с Яндекс.Диска.\n\n"
             "🔍 Отследить изменения - запустить проверку обновлений\n"
             "📊 Отчёт - получить статистику обработки\n"
-            "⚙️ Режим - переключить между OAuth и публичной папкой\n"
             "⏸️/▶️ Откл./Вкл. сканирование - управление автоматическими проверками\n\n"
             f"{status_text}",
             reply_markup=keyboard
@@ -1156,36 +889,6 @@ def handle_report(update: Update, context):
         update.message.reply_text(f"❌ Ошибка при генерировании отчёта: {str(e)}")
 
 
-def handle_mode(update: Update, context):
-    """Обработчик кнопки 'Режим' для переключения режима работы"""
-    try:
-        current_use_public = config.USE_PUBLIC_FOLDER
-        new_use_public = not current_use_public
-        
-        # Переключаем режим
-        set_mode(new_use_public)
-        
-        if new_use_public:
-            message = (
-                "🔄 Режим переключен на: 🔓 ПУБЛИЧНАЯ ПАПКА\n\n"
-                "Теперь приложение будет работать с публичной ссылкой на Яндекс.Диск\n"
-                "Убедитесь что установлены:\n"
-                "• PUBLIC_FOLDER_URL - ссылка на публичную папку"
-            )
-        else:
-            message = (
-                "🔄 Режим переключен на: 🔐 OAUTH ТОКЕН\n\n"
-                "Теперь приложение будет работать с OAuth токенами\n"
-                "Убедитесь что установлены:\n"
-                "• YANDEX_TOKEN_1 - токен исходного диска\n"
-                "• YANDEX_TOKEN_2 - токен целевого диска"
-            )
-        
-        update.message.reply_text(message)
-        logger.info(f"Режим переключен на: {'ПУБЛИЧНАЯ ПАПКА' if new_use_public else 'OAUTH ТОКЕН'}")
-    except Exception as e:
-        logger.error(f"Ошибка в handle_mode: {e}")
-        update.message.reply_text(f"❌ Ошибка при переключении режима: {str(e)}")
 
 
 def handle_scan_toggle(update: Update, context):
@@ -1228,8 +931,6 @@ def handle_button_press(update: Update, context):
             handle_track_changes(update, context)
         elif "Отчёт" in message_text or "отчет" in message_text.lower():
             handle_report(update, context)
-        elif "Режим" in message_text or "режим" in message_text.lower():
-            handle_mode(update, context)
         elif "Откл" in message_text or "Вкл" in message_text or "сканирование" in message_text.lower():
             handle_scan_toggle(update, context)
         else:
