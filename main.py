@@ -4,7 +4,7 @@ import logging
 import threading
 
 import config
-from utils import setup_logging, check_and_process_folders, start_telegram_bot, send_daily_report
+from utils import setup_logging, check_and_process_folders, start_telegram_bot, send_daily_report, get_auto_scan_status
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +45,14 @@ def main():
     logger.info("Выполняем первую проверку...")
     check_and_process_folders()
     
-    schedule.every(config.CHECK_INTERVAL_MINUTES).minutes.do(check_and_process_folders)
+    # Функция для проверки статуса сканирования перед выполнением
+    def check_with_auto_scan_status():
+        if get_auto_scan_status():
+            check_and_process_folders()
+        else:
+            logger.info("⏸️ Автоматическое сканирование отключено, пропускаем проверку")
+    
+    schedule.every(config.CHECK_INTERVAL_MINUTES).minutes.do(check_with_auto_scan_status)
     
     # Периодический дневной отчёт (каждый день в 20:00)
     schedule.every().day.at("20:00").do(send_daily_report)

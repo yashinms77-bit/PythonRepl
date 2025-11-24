@@ -959,19 +959,45 @@ def set_mode(use_public: bool):
     config.USE_PUBLIC_FOLDER = use_public
 
 
+def get_scan_config() -> dict:
+    """Получить конфиг сканирования"""
+    return load_json_file(config.SCAN_CONFIG_FILE)
+
+
+def get_auto_scan_status() -> bool:
+    """Получить статус автоматического сканирования"""
+    scan_config = get_scan_config()
+    return scan_config.get('auto_scan_enabled', True)
+
+
+def set_auto_scan_status(enabled: bool):
+    """Установить статус автоматического сканирования"""
+    scan_config = get_scan_config()
+    scan_config['auto_scan_enabled'] = enabled
+    save_json_file(config.SCAN_CONFIG_FILE, scan_config)
+
+
 def handle_start(update: Update, context):
     """Обработчик команды /start"""
     try:
+        auto_scan_status = get_auto_scan_status()
+        scan_button_text = "⏸️ Отключить сканирование" if auto_scan_status else "▶️ Включить сканирование"
+        
         keyboard = ReplyKeyboardMarkup(
             [[KeyboardButton("🔍 Отследить изменения"), KeyboardButton("📊 Отчёт")],
-             [KeyboardButton("⚙️ Режим")]],
+             [KeyboardButton("⚙️ Режим"), KeyboardButton(scan_button_text)]],
             resize_keyboard=True
         )
+        
+        status_text = "🟢 Автосканирование: ВКЛ (каждые 5 минут)" if auto_scan_status else "🔴 Автосканирование: ВЫКЛ (только по кнопке)"
+        
         update.message.reply_text(
             "👋 Привет! Я монитор PDF файлов с Яндекс.Диска.\n\n"
             "🔍 Отследить изменения - запустить проверку обновлений\n"
             "📊 Отчёт - получить статистику обработки\n"
-            "⚙️ Режим - переключить между OAuth и публичной папкой",
+            "⚙️ Режим - переключить между OAuth и публичной папкой\n"
+            f"⏸️/▶️ Управление сканированием\n\n"
+            f"{status_text}",
             reply_markup=keyboard
         )
         logger.info("Отправлена приветственная кнопка")
@@ -1045,6 +1071,35 @@ def handle_mode(update: Update, context):
         update.message.reply_text(f"❌ Ошибка при переключении режима: {str(e)}")
 
 
+def handle_scan_toggle(update: Update, context):
+    """Обработчик кнопки управления автоматическим сканированием"""
+    try:
+        current_status = get_auto_scan_status()
+        new_status = not current_status
+        
+        # Переключаем статус
+        set_auto_scan_status(new_status)
+        
+        if new_status:
+            message = (
+                "🟢 Автоматическое сканирование: ВКЛЮЧЕНО\n\n"
+                "Приложение будет проверять папки каждые 5 минут\n"
+                "Вы также можете проверять вручную кнопкой '🔍 Отследить изменения'"
+            )
+        else:
+            message = (
+                "🔴 Автоматическое сканирование: ОТКЛЮЧЕНО\n\n"
+                "Приложение работает только по инициативе пользователя\n"
+                "Используйте кнопку '🔍 Отследить изменения' для запуска проверки вручную"
+            )
+        
+        update.message.reply_text(message)
+        logger.info(f"Автоматическое сканирование: {'ВКЛЮЧЕНО' if new_status else 'ОТКЛЮЧЕНО'}")
+    except Exception as e:
+        logger.error(f"Ошибка в handle_scan_toggle: {e}")
+        update.message.reply_text(f"❌ Ошибка при переключении сканирования: {str(e)}")
+
+
 def start_telegram_bot():
     """Запуск Telegram бота в отдельном потоке"""
     if not config.TELEGRAM_BOT_TOKEN or not config.TELEGRAM_CHAT_ID:
@@ -1065,6 +1120,8 @@ def start_telegram_bot():
                                                  if "Отчёт" in update.message.text or "отчет" in update.message.text.lower() or "отчёт" in update.message.text.lower()
                                                  else handle_mode(update, context)
                                                  if "Режим" in update.message.text or "режим" in update.message.text.lower()
+                                                 else handle_scan_toggle(update, context)
+                                                 if "Сканирование" in update.message.text or "сканирование" in update.message.text.lower() or "⏸️" in update.message.text or "▶️" in update.message.text
                                                  else None
                                              )))
         
