@@ -7,10 +7,12 @@ import re
 import threading
 import zipfile
 import shutil
+import asyncio
 from datetime import datetime
 from typing import Dict, List, Tuple, Optional
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
+import aiohttp
 from PyPDF2 import PdfMerger
 from telegram import Bot, ReplyKeyboardMarkup, KeyboardButton, Update
 from telegram.ext import Updater, CommandHandler, MessageHandler, Filters
@@ -52,6 +54,7 @@ def save_json_file(filename: str, data: dict):
 def make_api_request(url: str, headers: dict, method: str = 'GET', 
                      params: dict = None, data: dict = None, 
                      max_retries: int = config.MAX_RETRIES) -> Optional[requests.Response]:
+    """Синхронная версия для обратной совместимости"""
     for attempt in range(max_retries):
         try:
             if method == 'GET':
@@ -74,21 +77,72 @@ def make_api_request(url: str, headers: dict, method: str = 'GET',
                 return None
 
 
-def get_folder_contents(token: str, folder_path: str) -> Optional[List[dict]]:
+async def make_api_request_async(url: str, headers: dict, method: str = 'GET', 
+                                 params: dict = None, data: dict = None, 
+                                 max_retries: int = config.MAX_RETRIES):
+    """Асинхронная версия для быстрых запросов"""
+    async with aiohttp.ClientSession() as session:
+        for attempt in range(max_retries):
+            try:
+                async with session.request(method, url, headers=headers, params=params, 
+                                          json=data, timeout=aiohttp.ClientTimeout(total=30)) as response:
+                    response.raise_for_status()
+                    return response
+            except aiohttp.ClientError as e:
+                logger.warning(f"Попытка {attempt + 1}/{max_retries} не удалась: {e}")
+                if attempt < max_retries - 1:
+                    await asyncio.sleep(config.RETRY_DELAY)
+                else:
+                    logger.error(f"Все попытки запроса исчерпаны: {e}")
+                    return None
+
+
+async def get_folder_contents_async(token: str, folder_path: str) -> Optional[List[dict]]:
+    """Асинхронная версия получения содержимого папки"""
     headers = {'Authorization': f'OAuth {token}'}
     url = f"{config.YANDEX_API_BASE}/resources"
     params = {'path': folder_path, 'limit': 1000}
     
-    response = make_api_request(url, headers, params=params)
-    if response is None:
-        return None
-    
+    async with aiohttp.ClientSession() as session:
+        for attempt in range(config.MAX_RETRIES):
+            try:
+                async with session.get(url, headers=headers, params=params, 
+                                      timeout=aiohttp.ClientTimeout(total=30)) as response:
+                    response.raise_for_status()
+                    data = await response.json()
+                    return data.get('_embedded', {}).get('items', [])
+            except aiohttp.ClientError as e:
+                logger.warning(f"Попытка {attempt + 1}/{config.MAX_RETRIES} не удалась: {e}")
+                if attempt < config.MAX_RETRIES - 1:
+                    await asyncio.sleep(config.RETRY_DELAY)
+                else:
+                    logger.error(f"Ошибка получения содержимого папки: {e}")
+                    return None
+            except json.JSONDecodeError as e:
+                logger.error(f"Ошибка разбора ответа API: {e}")
+                return None
+
+
+def get_folder_contents(token: str, folder_path: str) -> Optional[List[dict]]:
+    """Синхронная обёртка над асинхронной функцией"""
     try:
-        data = response.json()
-        return data.get('_embedded', {}).get('items', [])
-    except (json.JSONDecodeError, KeyError) as e:
-        logger.error(f"Ошибка разбора ответа API: {e}")
-        return None
+        return asyncio.run(get_folder_contents_async(token, folder_path))
+    except RuntimeError:
+        # Если уже есть loop, используем синхронную версию
+        headers = {'Authorization': f'OAuth {token}'}
+        url = f"{config.YANDEX_API_BASE}/resources"
+        params = {'path': folder_path, 'limit': 1000}
+        
+        response = make_api_request(url, headers, params=params)
+        if response is None:
+            return None
+        
+        try:
+            data = response.json()
+            return data.get('_embedded', {}).get('items', [])
+        except (json.JSONDecodeError, KeyError) as e:
+            logger.error(f"Ошибка разбора ответа API: {e}")
+            return None
 
 
 def list_all_project_folders(token: str, root_path: str) -> List[dict]:
