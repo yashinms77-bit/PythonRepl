@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 def setup_logging():
     os.makedirs(config.LOGS_DIR, exist_ok=True)
     logging.basicConfig(
-        level=logging.INFO,
+        level=logging.DEBUG,  # DEBUG уровень для детальной информации о API
         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
         handlers=[
             logging.FileHandler(os.path.join(config.LOGS_DIR, 'app.log')),
@@ -191,7 +191,7 @@ def get_public_folder_contents(public_url: str, folder_path: str = '') -> Option
         
         logger.info(f"Получение содержимого публичной папки. ID: {folder_id}, путь: {folder_path}")
         
-        url = f"https://disk.yandex.ru/public/api/disk/resources"
+        url = f"https://cloud-api.yandex.net/v1/disk/public/resources"
         params = {
             'public_key': folder_id,
             'path': folder_path,
@@ -203,19 +203,27 @@ def get_public_folder_contents(public_url: str, folder_path: str = '') -> Option
             logger.error(f"Нет ответа от API при запросе содержимого папки")
             return None
         
+        logger.debug(f"API ответ статус: {response.status_code}")
+        logger.debug(f"API ответ текст: {response.text[:500]}")
+        
         if response.status_code != 200:
             logger.warning(f"Ошибка доступа к публичной папке (статус {response.status_code}): {response.text[:200]}")
             return None
         
         # Проверяем что ответ не пустой
         if not response.text:
-            logger.error(f"Пустой ответ от API")
+            logger.error(f"Пустой ответ от API для пути: {folder_path}")
             return None
         
-        data = response.json()
-        items = data.get('_embedded', {}).get('items', [])
-        logger.info(f"Получено {len(items)} элементов из папки: {folder_path}")
-        return items
+        try:
+            data = response.json()
+            items = data.get('_embedded', {}).get('items', [])
+            logger.info(f"Получено {len(items)} элементов из папки: {folder_path}")
+            return items
+        except Exception as json_err:
+            logger.error(f"Ошибка при парсинге JSON ответа API: {json_err}")
+            logger.error(f"Текст ответа: {response.text[:500]}")
+            return None
     except Exception as e:
         logger.error(f"Ошибка при получении содержимого публичной папки: {e}", exc_info=True)
         return None
@@ -272,7 +280,7 @@ def download_public_file(public_url: str, file_path: str, local_path: str) -> bo
             logger.error(f"Не удалось извлечь ID из ссылки: {public_url}")
             return False
         
-        url = "https://disk.yandex.ru/public/api/disk/resources/download"
+        url = "https://cloud-api.yandex.net/v1/disk/public/resources/download"
         params = {
             'public_key': folder_id,
             'path': file_path
